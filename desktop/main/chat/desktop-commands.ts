@@ -10,9 +10,11 @@ import { ClientContextReader } from './client-context';
 import { ClientCommandServer } from './client-server';
 import { ChatSessions } from './scene';
 import { ToolApproval } from './tool-approval';
+import type { HomeWebTools } from '../home/web-tools';
 
 export async function createDesktopCommands(options: {
   directory: string; store: SettingsStore; plugins: PluginRegistry; chatSessions?: ChatSessions;
+  webTools?(): HomeWebTools | undefined;
   errorLog: ClientErrorLog; shellURL(): string; window(): BrowserWindow | null;
 }) {
   const { directory, store, plugins, chatSessions, errorLog, shellURL, window: getWindow } = options;
@@ -30,11 +32,17 @@ export async function createDesktopCommands(options: {
     return approvalDialogs.request(input);
   });
   const clientCommands = new ClientCommandServer(path.join(directory, '.portal-client.json'),
-    () => store.connection?.endpoint, (request, signal) => request.verb === 'security-approve'
-      ? toolApproval.request(request, signal)
-      : request.verb === 'plugins'
-        ? plugins.agentCommand(request.endpoint, request.args, request.sceneId)
-        : clientContext.execute({ ...request, scenes: chatSessions?.list(request.endpoint) }));
+    () => store.connection?.endpoint, (request, signal) => {
+      const { verb, args } = request;
+      if (verb === 'home-web-tools' || verb === 'web_search' || verb === 'web_read') {
+        const web = options.webTools?.();
+        if (!web) throw new Error('Home 网页工具暂不可用。');
+        return web.execute(verb, args, signal);
+      }
+      if (verb === 'security-approve') return toolApproval.request(request, signal);
+      if (verb === 'plugins') return plugins.agentCommand(request.endpoint, args, request.sceneId);
+      return clientContext.execute({ ...request, scenes: chatSessions?.list(request.endpoint) });
+    });
   try { await clientCommands.start(); }
   catch (error) { startupNotice = errorLog.report('client-commands', error, '场景历史服务启动失败。'); }
   app.once('will-quit', () => { clientContext.close(); void clientCommands.close().catch(error => errorLog.report('client-commands-close', error)); });

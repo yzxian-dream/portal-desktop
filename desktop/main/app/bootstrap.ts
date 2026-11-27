@@ -184,7 +184,10 @@ export function createDesktopApplication(options: DesktopOptions) {
     }
     registerLocalProtocol(assets, proxy, plugins, attachmentDownloads, localFiles, dshPlugins, connectorNetwork, subagentNetwork, shellURL);
     configureLocalSession(shellURL, () => notifications.state.supported && notifications.state.preferences.enabled);
-    const commands = await createDesktopCommands({ directory, store, plugins, chatSessions, errorLog, shellURL, window: () => lifecycle.window });
+    const commands = await createDesktopCommands({
+      directory, store, plugins, chatSessions, errorLog, shellURL,
+      window: () => lifecycle.window, webTools: () => home?.webTools,
+    });
     const { approvalDialogs } = commands;
     startupNotice = commands.startupNotice || startupNotice;
     const portalController = await createPortalController({

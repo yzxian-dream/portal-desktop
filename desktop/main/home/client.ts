@@ -4,10 +4,10 @@ import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { SecretStorage } from '../app/settings';
 import type { HomeOperation } from '../../shared/home';
-import { HOME_CALLBACK, HOME_CLIENT, HOME_ORIGIN, HOME_REQUIRED_SCOPE, HomeError, homeURL, verifyIdentityToken } from './protocol';
+import { HOME_BASE_URL, HOME_CALLBACK, HOME_CLIENT, HOME_REQUIRED_SCOPE, HomeError, homeURL, verifyIdentityToken } from './protocol';
 interface Tokens { access: string; refresh: string; expires: number; subject: string }
 export interface PendingOperation { kind: 'ensure' | 'stop' | 'recreate'; key: string; operation?: HomeOperation }
-interface Saved { version: 1; tokens: Tokens; pending?: PendingOperation }
+interface Saved { version: 1; home_url?: string; tokens: Tokens; pending?: PendingOperation }
 interface OAuthTokens { access_token: string; refresh_token?: string; expires_in?: number; token_type: string; id_token?: string }
 /** Node fetch deliberately has no browser cookie jar or Origin header. */
 export class HomeClient {
@@ -31,6 +31,7 @@ export class HomeClient {
       const raw = JSON.parse(await readFile(this.file, 'utf8'));
       const saved = JSON.parse(this.storage.decryptString(Buffer.from(raw.credential, 'base64')));
       if (saved.version !== 1 || !saved.tokens?.access || !saved.tokens?.refresh || !Number.isFinite(saved.tokens.expires)) throw new Error();
+      if ((saved.home_url || 'https://home.beings.town') !== HOME_BASE_URL) return;
       this.saved = saved;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('无法读取 Home 登录信息，请重新连接。');
@@ -42,7 +43,7 @@ export class HomeClient {
       if (!value) { await rm(this.file, { force: true }); return; }
       if (!this.storage.isEncryptionAvailable()) throw new Error('系统密钥库不可用，无法安全保存 Home 登录。');
       await mkdir(this.directory, { recursive: true });
-      const credential = this.storage.encryptString(JSON.stringify(value)).toString('base64');
+      const credential = this.storage.encryptString(JSON.stringify({ ...value, home_url: HOME_BASE_URL })).toString('base64');
       await writeFile(this.file + '.tmp', JSON.stringify({ credential }), { mode: 0o600 });
       await rename(this.file + '.tmp', this.file);
     };
@@ -127,6 +128,13 @@ export class HomeClient {
       return result;
     } finally { this.requests.delete(request); }
   }
+  async withNativeAuthorization<T>(connect: (token: string) => Promise<T>): Promise<T> {
+    const generation = this.generation;
+    if (!this.saved) throw new HomeError(401, '');
+    if (this.saved.tokens.expires <= Date.now() + 60_000) await this.refreshToken();
+    if (!this.saved || generation !== this.generation) throw new HomeError(401, '');
+    return connect(this.saved.tokens.access);
+  }
   cancelLogin() { this.cancelAuth?.(); }
   async login(changed: () => void) {
     if (this.cancelAuth) return;
@@ -159,7 +167,7 @@ export class HomeClient {
       if (config.client_id !== HOME_CLIENT || !Array.isArray(config.redirect_uris) || !config.redirect_uris.includes(HOME_CALLBACK) || !config.audience || typeof config.scope !== 'string' ||
           HOME_REQUIRED_SCOPE.split(' ').some(scope => !config.scope.split(' ').includes(scope))) throw new Error('Home 桌面客户端注册配置不匹配。');
       const url = homeURL(config.authorization_endpoint);
-      if (url.pathname !== '/oidc/oauth2/auth') throw new Error('Home 登录入口无效。');
+      if (url.pathname !== homeURL('/oidc/oauth2/auth').pathname) throw new Error('Home 登录入口无效。');
       url.search = new URLSearchParams({ client_id: HOME_CLIENT, response_type: 'code', redirect_uri: HOME_CALLBACK,
         scope: config.scope, audience: config.audience, state, nonce, code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256' }).toString();
       if (generation !== this.generation) throw new Error('登录已取消。');
@@ -167,7 +175,7 @@ export class HomeClient {
       const code = await callback;
       const result = await this.tokenRequest({ grant_type: 'authorization_code', code, redirect_uri: HOME_CALLBACK, code_verifier: verifier }, request.signal);
       const discovery = await this.raw<{ issuer: string; jwks_uri: string }>('/oidc/.well-known/openid-configuration', { signal: request.signal });
-      if (discovery.issuer !== `${HOME_ORIGIN}/oidc/`) throw new Error('Home 登录签发方不匹配。');
+      if (discovery.issuer !== `${HOME_BASE_URL}/oidc/`) throw new Error('Home 登录签发方不匹配。');
       const keys = await this.raw<{ keys: JsonWebKey[] }>(homeURL(discovery.jwks_uri).href, { signal: request.signal });
       const subject = verifyIdentityToken(result.id_token || '', keys, nonce);
       if (generation !== this.generation) throw new Error('登录已取消。');
@@ -188,7 +196,7 @@ export class HomeClient {
     const results = await Promise.allSettled([['access_token', tokens.access], ['refresh_token', tokens.refresh]].map(async ([hint, token]) => {
       // Revoke may return either an empty 200 or 204.
       let response: Response;
-      try { response = await this.fetcher(HOME_ORIGIN + '/native/oauth/revoke', { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
+      try { response = await this.fetcher(homeURL('/native/oauth/revoke'), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: HOME_CLIENT, token_type_hint: hint, token }).toString() }); }
       catch { throw new Error(); }
       if (!response.ok) throw new Error();

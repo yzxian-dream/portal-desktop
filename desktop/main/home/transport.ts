@@ -1,6 +1,6 @@
 import { net, type Session } from 'electron';
 import WebSocket from 'ws';
-import { HOME_ORIGIN } from './protocol';
+import { HOME_BASE_URL, HOME_ORIGIN } from './protocol';
 import type { BrowserInput, BrowserState, ViewerEvent } from '../../shared/home-viewer';
 const MAX_PACKET = 16 * 1024 * 1024;
 export type HomeViewerLog = (event: string, fields: Record<string, string | number | boolean | undefined>) => void;
@@ -52,11 +52,13 @@ export class HomeTransport {
   constructor(private jar: Session, id: string, private emit: (event: ViewerEvent) => void,
     private expired: () => void, private origin = HOME_ORIGIN, private log: HomeViewerLog = () => {}) {
     if (!/^[\w-]+$/.test(id)) throw new Error('无效电脑标识。');
-    this.base = `${origin}/desktop/${id}/browser/`;
+    const base = origin === HOME_ORIGIN ? HOME_BASE_URL : origin;
+    this.base = `${base}/desktop/${id}/browser/`;
   }
   async exchange(url: string) {
     const target = new URL(url);
-    if (target.origin !== this.origin || target.pathname !== '/desktop/connect' || !target.searchParams.get('ticket')) throw new Error('无效票据地址。');
+    const base = this.origin === HOME_ORIGIN ? HOME_BASE_URL : this.origin;
+    if (target.origin !== this.origin || target.pathname !== new URL(base + '/desktop/connect').pathname || !target.searchParams.get('ticket')) throw new Error('无效票据地址。');
     // Electron fetch rejects a manually cancelled redirect. Consume only the
     // exchange headers with net.request; never follow it to remote HTML.
     const exchange = await new Promise<{ status: number; location: string }>((resolve, reject) => {
