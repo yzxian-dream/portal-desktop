@@ -55,7 +55,8 @@ export class HomeClient {
   }
   async raw<T>(pathname: string, init: RequestInit = {}, read?: (response: Response, progress: () => void) => Promise<T>): Promise<T> {
     const timeout = new AbortController();
-    const timer = setTimeout(() => timeout.abort(new Error('Being Home 请求超时，请重试。')), 20_000);
+    const timeoutMs = pathname === '/v1/subagent/web-tools/call' ? 32_000 : 20_000;
+    const timer = setTimeout(() => timeout.abort(new Error('Being Home 请求超时，请重试。')), timeoutMs);
     const signal = init.signal ? AbortSignal.any([init.signal, timeout.signal]) : timeout.signal;
     try {
       let response: Response;

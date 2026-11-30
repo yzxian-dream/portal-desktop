@@ -6,6 +6,7 @@ import { WebSocketServer } from 'ws';
 import { parseConnection } from '../desktop/main/chat/connection';
 import type { HomeClient } from '../desktop/main/home/client';
 import { HomeWebTools } from '../desktop/main/home/web-tools';
+import { HomeError } from '../desktop/main/home/protocol';
 
 const transport = vi.hoisted(() => ({ fixture: '', connects: vi.fn() }));
 vi.mock('ws', async importOriginal => {
@@ -93,6 +94,53 @@ afterEach(async () => {
 });
 
 describe('Portal Home web tools', () => {
+  it('uses Loom once for discovery and both calls without a Home login, and renews at expiry', async () => {
+    let now = 100_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const raw = vi.fn(async (route: string, _init: RequestInit) => {
+      if (route.endsWith('/exchange')) return { token: 'fixture-short-grant', expires_in: 600 };
+      if (route.endsWith('/catalog')) return [search, read, { ...read, name: 'feishu' }];
+      return { content: [] };
+    });
+    service = new HomeWebTools({ authenticated: false, sessionVersion: 1, raw } as unknown as HomeClient,
+      '', () => connection);
+    const signal = new AbortController().signal;
+    try {
+      expect(JSON.parse(await service.execute('home-web-tools', '{}', signal))).toEqual([search, read]);
+      await service.execute('web_search', '{"query":"Rust"}', signal);
+      await service.execute('web_read', '{"urls":["https://example.org"]}', signal);
+      expect(raw.mock.calls[0][1]).toMatchObject({
+        headers: { Authorization: 'Bearer fixture' },
+        body: JSON.stringify({ heart_origin: 'https://loom.example', being_id: 'test-being' }),
+      });
+      expect(raw.mock.calls.slice(1).map(([, init]) => (init.headers as Record<string, string>).Authorization))
+        .toEqual(Array(3).fill('Bearer fixture-short-grant'));
+      expect(raw.mock.calls.map(([route]) => route.split('/').at(-1))).toEqual(['exchange', 'catalog', 'call', 'call']);
+      now += 600_000;
+      await service.execute('home-web-tools', '{}', signal);
+      expect(raw.mock.calls.filter(([route]) => route.endsWith('/exchange'))).toHaveLength(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('does not replay a denied call and exchanges again after the Being changes', async () => {
+    const raw = vi.fn(async (route: string, _init: RequestInit) => {
+      if (route.endsWith('/exchange')) return { token: 'fixture-short-grant', expires_in: 600 };
+      if (route.endsWith('/catalog')) return [search, read];
+      throw new HomeError(403, 'access_denied');
+    });
+    let active = connection;
+    service = new HomeWebTools({ authenticated: false, sessionVersion: 1, raw } as unknown as HomeClient,
+      '', () => active);
+    const signal = new AbortController().signal;
+    await expect(service.execute('web_search', '{"query":"Rust"}', signal)).rejects.toThrow();
+    expect(raw.mock.calls.filter(([route]) => route.endsWith('/call'))).toHaveLength(1);
+    active = parseConnection('https://loom.example/another-being/?token=other-fixture');
+    await service.execute('home-web-tools', '{}', signal);
+    expect(raw.mock.calls[2][1].headers).toMatchObject({ Authorization: 'Bearer other-fixture' });
+  });
+
   it('discovers and invokes only the intended tools over native Home', async () => {
     const { web, upgrade } = await fixture();
     const signal = new AbortController().signal;

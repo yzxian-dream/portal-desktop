@@ -9,6 +9,8 @@ import type { HomeMe } from './service';
 
 const tools = ['web_search', 'web_read'] as const;
 type ToolName = typeof tools[number];
+type WebTool = { name: string; description: string; inputSchema: object };
+type LoomCredential = { token: string; expiresAt: number };
 type NativeResult =
   | { result: 'catalog'; page: { tools: { name: string; description: string; inputSchema: object }[] } }
   | { result: 'tool_result'; value: unknown }
@@ -19,6 +21,7 @@ export class HomeWebTools {
   private readonly incarnation = randomUUID();
   private device?: Promise<string>;
   private active?: { key: string; signal: AbortController; ready: Promise<WebSocket>; pending: Pending };
+  private loom?: { key: string; controller: AbortController; credential?: LoomCredential; flight?: Promise<LoomCredential> };
 
   constructor(private readonly client: HomeClient, private readonly directory: string,
     private readonly connection: () => Connection | null) {}
@@ -26,6 +29,8 @@ export class HomeWebTools {
   close() {
     this.active?.signal.abort();
     this.active = undefined;
+    this.loom?.controller.abort();
+    this.loom = undefined;
   }
 
   private async deviceId() {
@@ -127,9 +132,75 @@ export class HomeWebTools {
     });
   }
 
+  private async exchangeLoom(connection: Connection, signal: AbortSignal): Promise<LoomCredential> {
+    const issuedAt = Date.now();
+    const response = await this.client.raw<{ token: string; expires_in: number }>('/v1/subagent/web-tools/exchange', {
+      method: 'POST', signal,
+      headers: { Authorization: `Bearer ${connection.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ heart_origin: new URL(connection.endpoint).origin, being_id: connection.being }),
+    });
+    if (typeof response.token !== 'string' || !response.token || response.expires_in !== 600) {
+      throw new Error('Home 返回的网页工具凭证无效。');
+    }
+    return { token: response.token, expiresAt: issuedAt + response.expires_in * 1000 };
+  }
+
+  private async executeLoom(verb: 'home-web-tools' | ToolName, args: object, connection: Connection, signal: AbortSignal): Promise<string> {
+    const key = JSON.stringify([this.client.sessionVersion, connection.endpoint, connection.being,
+      createHash('sha256').update(connection.token).digest('hex')]);
+    if (this.loom?.key !== key) {
+      this.close();
+      this.loom = { key, controller: new AbortController() };
+    }
+    const active = this.loom;
+    const requestSignal = AbortSignal.any([signal, active.controller.signal]);
+    const current = () => {
+      requestSignal.throwIfAborted();
+      const now = this.connection();
+      if (this.loom !== active || this.client.authenticated || now?.endpoint !== connection.endpoint ||
+          now.being !== connection.being || now.token !== connection.token) {
+        throw new Error('Home 账号或 Being 已切换。');
+      }
+    };
+    if (!active.credential || active.credential.expiresAt <= Date.now() + 5000) {
+      active.flight ??= this.exchangeLoom(connection, active.controller.signal)
+        .then(credential => { active.credential = credential; return credential; })
+        .finally(() => { active.flight = undefined; });
+      await active.flight;
+    }
+    current();
+    const credential = active.credential!;
+    const headers = { Authorization: `Bearer ${credential.token}`, 'Content-Type': 'application/json' };
+    try {
+      if (verb === 'home-web-tools') {
+        const result = await this.client.raw<WebTool[]>('/v1/subagent/web-tools/catalog', { headers, signal: requestSignal });
+        current();
+        return JSON.stringify(result.filter(tool => tools.includes(tool.name as ToolName)));
+      }
+      const result = await this.client.raw<unknown>('/v1/subagent/web-tools/call', {
+        method: 'POST', headers, signal: requestSignal,
+        body: JSON.stringify({ request_id: randomUUID(), name: verb, arguments: args }),
+      });
+      current();
+      return JSON.stringify(result);
+    } catch (error) {
+      if (error instanceof HomeError && (error.status === 401 || error.status === 403)
+          && active.credential === credential) active.credential = undefined;
+      if (verb !== 'home-web-tools' && error instanceof HomeError && error.status === 0) {
+        throw new Error('Home 网页工具连接中断，已发出的调用结果未知。');
+      }
+      throw error;
+    }
+  }
+
   async execute(verb: 'home-web-tools' | ToolName, args: string, signal: AbortSignal): Promise<string> {
     const connection = this.connection();
-    if (!connection || !this.client.authenticated) throw new Error('请先登录并关联 Being Home。');
+    if (!connection) throw new Error('请先连接 Being。');
+    signal.throwIfAborted();
+    const parsed: unknown = JSON.parse(args);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('无效的网页工具参数。');
+    if (!this.client.authenticated) return this.executeLoom(verb, parsed, connection, signal);
+    if (this.loom) this.close();
     const session = this.client.sessionVersion;
     const key = JSON.stringify([session, connection.endpoint]);
     const current = () => {
@@ -138,8 +209,6 @@ export class HomeWebTools {
         throw new Error('Home 账号或 Being 已切换。');
     };
     current();
-    const parsed: unknown = JSON.parse(args);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('无效的网页工具参数。');
     if (this.active?.key !== key) {
       this.close();
       const controller = new AbortController();
