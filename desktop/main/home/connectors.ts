@@ -169,13 +169,14 @@ export class HomeConnectors implements HomeConnectorAPI {
     return this.client.request<HomeConnectorTool[]>('/v1/me/kit-installations/' + encodeURIComponent(requiredId(installationId, 'installation_id')) + '/connector-tools');
   }
 
-  setTool(installationId: string, input: { component_id: string; connection_id: string; export: string; contract_digest: string; request_id: string; expected_revision: number; enabled: boolean; confirm_write: boolean }) {
+  setTool(installationId: string, input: { being_profile_id?: string; component_id: string; connection_id: string; export: string; contract_digest: string; request_id: string; expected_revision: number; enabled: boolean; confirm_write: boolean }) {
     return this.client.request<HomeConnectorTool>('/v1/me/kit-installations/' + encodeURIComponent(requiredId(installationId, 'installation_id')) + '/connector-tools', {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
         component_id: requiredId(input.component_id, 'component_id'), connection_id: requiredId(input.connection_id, 'connection_id'),
         export: requiredId(input.export, 'export'), contract_digest: requiredId(input.contract_digest, 'contract_digest'),
         request_id: requiredId(input.request_id || randomUUID(), 'request_id'), expected_revision: input.expected_revision,
         enabled: Boolean(input.enabled), confirm_write: Boolean(input.confirm_write),
+        ...(input.being_profile_id ? { being_profile_id: requiredId(input.being_profile_id, "being_profile_id") } : {}),
       }),
     });
   }
