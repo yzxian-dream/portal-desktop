@@ -25,7 +25,7 @@ it('routes model saves through renderer fetch and preserves failures without ret
     if (!request) return;
     await probeSubagentModel(input.subagentSetup || { provider: 'portal-custom', model: 'glm5.3flash',
       api: 'openai-completions', base_url: 'https://101.132.86.87/llm/alice/v1', api_key: 'private-token',
-    }, request);
+    }, request, input.subagentSetup ? 'custom' : 'loom');
   }), before = vi.fn(), after = vi.fn();
   let quitting = false;
   registerPortalIpc({ handle: (channel, fn) => handlers.set(channel, fn), exclusive: new MutationQueue().run,

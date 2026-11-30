@@ -102,7 +102,7 @@ async function writeSubagentPreferences(directory: string, settings: Settings, c
   const selected = { ...model, ...(key ? { api_key: key } : {}) };
   if (onlyIfChanged && previous?.enabled !== false && previous?.model_source === 'loom' && previous.validated_at &&
       JSON.stringify(previous.model) === JSON.stringify(selected)) return { configPath: config, changed: false };
-  await probeSubagentModel(selected, request);
+  await probeSubagentModel(selected, request, custom ? 'custom' : 'loom');
   document.subagent = {
     ...previous,
     validated_at: Date.now(),

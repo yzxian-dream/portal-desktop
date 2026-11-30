@@ -13,7 +13,7 @@ export class SubagentModelNetwork {
     const { url, body } = subagentModelRequest(input.subagentSetup || {
       provider: 'portal-custom', model: 'glm5.3flash', api: 'openai-completions',
       base_url: `https://101.132.86.87/llm/${being}/v1`,
-    });
+    }, input.subagentSetup ? 'custom' : 'loom');
     const key = randomUUID();
     const timer = setTimeout(() => this.pending.delete(key), 5 * 60_000);
     this.pending.set(key, { input, url, body, timer });

@@ -1,7 +1,10 @@
 import type { SubagentSetup } from './types';
 
 /** The probe and its renderer-visible relay share the exact upstream request. */
-export function subagentModelRequest(model: Pick<SubagentSetup, 'provider' | 'model' | 'base_url' | 'api'>) {
+export function subagentModelRequest(
+  model: Pick<SubagentSetup, 'provider' | 'model' | 'base_url' | 'api'>,
+  source: 'loom' | 'custom' = 'custom',
+) {
   const providers: Record<string, [string, string]> = {
     openai: ['https://api.openai.com/v1', 'openai-completions'],
     openrouter: ['https://openrouter.ai/api/v1', 'openai-completions'],
@@ -31,9 +34,26 @@ export function subagentModelRequest(model: Pick<SubagentSetup, 'provider' | 'mo
       // Validation checks connectivity, authentication and one complete
       // generation. It must not add an artificial large context that rejects
       // otherwise usable gateways before the configuration can be applied.
-      body = { model: model.model, messages: [{ role: 'user', content: prompt }],
-        tools: [{ type: 'function', function: { name: 'connection_check', description: 'Return a test marker; no side effects.', parameters: { type: 'object', properties: { marker: { type: 'string' } }, required: ['marker'] } } }],
-        tool_choice: 'none', max_tokens: 64, stream: true, stream_options: { include_usage: true } };
+      body = {
+        model: model.model,
+        messages: [{ role: 'user', content: prompt }],
+        // The Loom gateway can report tool_calls merely because a tool was
+        // declared, even when it returns text and tool_choice forbids calls.
+        ...(source === 'custom' ? {
+          tools: [{
+            type: 'function',
+            function: {
+              name: 'connection_check',
+              description: 'Return a test marker; no side effects.',
+              parameters: { type: 'object', properties: { marker: { type: 'string' } }, required: ['marker'] },
+            },
+          }],
+          tool_choice: 'none',
+        } : {}),
+        max_tokens: 64,
+        stream: true,
+        stream_options: { include_usage: true },
+      };
   }
   return { api, url: base.replace(/\/+$/, '') + route, body: JSON.stringify(body) };
 }
