@@ -41,6 +41,7 @@ export interface Message extends MessageScene {
   timestamp: string;
   createdAt?: number;
   historySeq?: number;
+  historyContentError?: boolean;
   persistedFrom?: "final" | "act_talk" | "partial";
   persistedStreamId?: string;
   /** Authoritative history content, applied after live rendering finishes. */
@@ -54,12 +55,18 @@ export interface Message extends MessageScene {
   retryLabel?: string;
   notice?: 'stop';
   statusRunId?: string;
+  /** Message whose bubble owns this feedback. Without one, the notice stays in the timeline. */
+  statusMessageId?: string;
   queued?: boolean;
+  queuePhase?: 'queued' | 'preparing' | 'sending' | 'failed';
+  queueBusy?: boolean;
+  queueNoticeTone?: 'neutral' | 'error';
   queueNotice?: string;
   cancelQueued?: () => void;
   canInterruptQueued?: boolean;
   interruptQueued?: () => void | Promise<void>;
-  editQueued?: (text: string) => void | Promise<void>;
+  setQueuedEditing?: (editing: boolean) => boolean;
+  editQueued?: (text: string) => boolean | Promise<boolean>;
   moveQueued?: (offset: number) => void | Promise<void>;
   reorderQueued?: (targetId: string) => void | Promise<void>;
 }
@@ -75,15 +82,25 @@ export interface ActivityEntry {
   result?: string;
   inputDetail?: string;
   resultDetail?: string;
+  nextAction?: string;
   exitCode?: number;
   durationMs?: number;
   outputTruncated?: boolean;
   totalOutputBytes?: number;
   artifactPath?: string;
+  workspaceFile?: import('../../../shared/connector-resources').ConnectorImportReceipt;
+  workspaceError?: string;
   done?: boolean;
   error?: boolean;
   duration?: number;
   ts?: number;
+}
+export interface ReplyWaitDiagnostics {
+  httpStatus?: number;
+  boundary?: 'message-stop' | 'sse-eof' | 'stream-finished' | 'history-recovery';
+  lastEvent?: { type: string; at: number; source: 'sse' | 'replay' };
+  history?: { at: number; failed: boolean };
+  active?: { at: number; status?: number; state: 'idle' | 'running' | 'finished' | 'unavailable'; streamId?: string; sceneId?: string };
 }
 export interface Run extends MessageScene {
   kind: "run";
@@ -98,17 +115,21 @@ export interface Run extends MessageScene {
   hint: string;
   context?: string;
   arg: string;
+  /** Keep live activity next to the latest visible message in this run. */
+  progressAfterMessageId?: string;
   waitingForReply?: boolean;
+  replyWait?: ReplyWaitDiagnostics;
+  /** A final reply was observed, independently of the display label. */
+  replyConfirmed?: boolean;
   status?: import("../../../shared/types").ChatSceneActivity;
   scheduling?: { hint: string; tasks: import("../../../shared/types").SceneTask[] };
-  synthetic?: boolean;
   stopHistorySeq?: number;
   outcome?: "stopped" | "error" | "timeout" | "done";
 }
 export type ChatItem =
   | Message
   | Run
-  | ({ kind: "separator"; id: string; text: string; marker?: boolean; handoffMarker?: boolean; stopMarker?: boolean } & MessageScene);
+  | ({ kind: "separator"; id: string; text: string; historySeq?: number; marker?: boolean; handoffMarker?: boolean; stopMarker?: boolean } & MessageScene);
 export interface Preset {
   base_url?: string;
   api?: string;
@@ -152,6 +173,7 @@ export interface Soul {
 export class ChatState extends Store {
   historyLoading = true;
   historyRefreshing = false;
+  historyLoadFailed = false;
   intelligentUISnapshots: Record<string, string> = {};
   private uiSnapshotStore = new UISnapshotStore();
   recordIntelligentUISnapshot(scene: string, text: string, active = false) {
@@ -221,6 +243,7 @@ export class ChatState extends Store {
   attachmentPending = false;
   connection = "connecting";
   banner = "";
+  toastHosted = false;
   dotClass = "reconnecting";
   sbsEnabled = true;
   sbsKnown = false;
@@ -230,12 +253,22 @@ export class ChatState extends Store {
   configStatusClass = "";
   configLoading = false;
 }
+export interface ChatSendOptions {
+  mode?: 'interrupt';
+  preserveComposer?: boolean;
+  onAdmission?: (accepted: boolean) => void;
+  intelligentUI?: boolean;
+  uiAction?: import('../../shared/intelligent-ui/surfaces').UIInteraction;
+  uiSnapshot?: string;
+  workDispatch?: { itemId: string; id: string };
+}
+
 export interface ChatRuntime {
   updateSceneTasks(tasks: import("../../../shared/types").SceneTask[], subagentReady?: boolean): void;
   start(): Promise<void>;
   selectScene(scene: MessageScene): Promise<void>;
   dispose(): void;
-  send(text: string, files?: Attachment[] | null, options?: { mode?: "interrupt"; intelligentUI?: boolean; uiAction?: import('../../shared/intelligent-ui/surfaces').UIInteraction }): Promise<void>;
+  send(text: string, files?: Attachment[] | null, options?: ChatSendOptions): Promise<void>;
   stopCurrentTurn(): Promise<void>;
   handleFiles(files: Iterable<File>): void;
   removePending(index: number): void;
@@ -247,7 +280,7 @@ export interface ChatRuntime {
   loadSbsState(): Promise<boolean | undefined>;
   revealHistory(rows: import("../services/history-cache").HistoryMessage[]): void;
   loadOlderHistory(before?: number): Promise<number>;
-  loadHistoryTarget(seq: number, sceneId: string): Promise<boolean>;
+  loadHistoryTarget(seq: number, sceneId: string, refresh?: boolean): Promise<boolean>;
   refreshHistory(): Promise<void>;
   refreshOnRegainedAttention(): Promise<void>;
   request(path: string, init?: RequestInit): Promise<Response>;

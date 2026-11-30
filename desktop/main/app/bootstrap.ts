@@ -1,3 +1,8 @@
+import { permissionMode } from '../../shared/security';
+import { WorkNetwork } from '../portal/work-network';
+import { AgentBridge } from '../agent-bridge/registry';
+import { CodexAdapter } from '../agent-bridge/codex';
+import { DeepSeekAdapter } from '../agent-bridge/deepseek';
 import { app, dialog, net, protocol, shell } from 'electron';
 import path from 'node:path';
 import type { PluginEventTopic } from '../../../plugins/sdk';
@@ -8,6 +13,7 @@ import { registerChatIpc } from '../chat/ipc';
 import { ChatProxy } from '../chat/proxy';
 import { createDesktopHome } from '../home/desktop';
 import { HomeService } from '../home/service';
+import { ConnectorNetwork } from '../home/network';
 import { downloadFetch } from '../kits/download-fetch';
 import { KitInstaller } from '../kits/install';
 import { registerKitsIpc } from '../kits/ipc';
@@ -18,6 +24,7 @@ import { resolvePluginModel } from '../plugins/dsh/being-model';
 import { BackgroundPortal } from '../portal/background';
 import { createPortalController } from '../portal/controller';
 import { registerPortalIpc } from '../portal/ipc';
+import { SubagentModelNetwork } from '../portal/subagent-network';
 import { PortalSupervisor } from '../portal/supervisor';
 import { TOWN_ORIGIN, TownClient, TownCredentials, type TownRequestEvent } from '../town/client';
 import { registerTownIpc } from '../town/ipc';
@@ -49,6 +56,7 @@ export interface DesktopOptions {
 /** Composition root: constructs features and supplies their cross-feature callbacks. */
 export function createDesktopApplication(options: DesktopOptions) {
   const { userData, shellURL } = options;
+  const connectorNetwork = new ConnectorNetwork(shellURL);
   let closePluginSessions = () => { };
   let home: HomeService | undefined;
   let portal: PortalSupervisor;
@@ -64,6 +72,7 @@ export function createDesktopApplication(options: DesktopOptions) {
   let stopBackgroundPoll = () => { };
   let stopResourceMonitor = () => { };
   const errorLog = new ClientErrorLog(userData, () => [store?.connection?.token || '', store?.connection?.relaySecret || '']);
+  const subagentNetwork = new SubagentModelNetwork(shellURL, error => errorLog.report('subagent-model', error), (url, init) => net.fetch(url as string, init));
   const mutations = new MutationQueue();
   const exclusive = mutations.run;
   const cleanupForQuit = async () => {
@@ -93,6 +102,11 @@ export function createDesktopApplication(options: DesktopOptions) {
   const { showWindow, finishQuit } = lifecycle;
 
   async function ready() {
+    // OAuth success pages wake the installed client without carrying credentials.
+    try {
+      if (app.isPackaged) app.setAsDefaultProtocolClient('being-app');
+      else if (process.argv[1]) app.setAsDefaultProtocolClient('being-app', process.execPath, [process.argv[1]]);
+    } catch (error) { errorLog.report('connector-protocol', error); }
     stopResourceMonitor = startResourceMonitor(errorLog);
     if (process.platform === 'win32') {
       try { repairDevelopmentShortcut(app.getPath('appData'), shell); }
@@ -173,9 +187,25 @@ export function createDesktopApplication(options: DesktopOptions) {
         return net.fetch(request, { bypassCustomProtocolHandlers: true });
       });
     }
-    registerLocalProtocol(assets, proxy, plugins, attachmentDownloads, localFiles, dshPlugins);
+    const workNetwork = new WorkNetwork(shellURL, () => ({ directory: portal.state.runtimePath || directory, pid: portal.state.pid, endpoint: store.connection?.endpoint || '' }), (url, init) => net.fetch(url as string, init), path.join(directory, 'work-projects'));
+    const adapters = [new CodexAdapter(), new DeepSeekAdapter()];
+    const agentBridge = new AgentBridge(adapters, path.join(directory, 'work-agent-connections.json'));
+    await agentBridge.loadSettings().catch(error => errorLog.report('work-agent-connections', error));
+    for (const adapter of adapters) {
+      adapter.permissionMode = () => permissionMode(store.settings.permissionMode);
+      adapter.allowExec = () => store.settings.allowExec;
+      adapter.executionEnabled = () => agentBridge.executionEnabled(adapter.id);
+    }
+    workNetwork.bridge = agentBridge;
+    app.once('will-quit', () => agentBridge.close());
+    workNetwork.sceneIds = () => chatSessions?.list(store.connection?.endpoint).map(scene => scene.scene_id) || [];
+    workNetwork.chooseProject = async suggestedDirectory => {
+      const result = await dialog.showOpenDialog(lifecycle.window!, { title: 'Being 请求添加 Work 项目', message: '选择任务将要使用的项目目录。', defaultPath: suggestedDirectory, properties: ['openDirectory', 'createDirectory'] });
+      return result.canceled ? null : result.filePaths[0];
+    };
+    registerLocalProtocol(assets, proxy, plugins, attachmentDownloads, localFiles, dshPlugins, connectorNetwork, subagentNetwork, shellURL, workNetwork, town);
     configureLocalSession(shellURL, () => notifications.state.supported && notifications.state.preferences.enabled);
-    const commands = await createDesktopCommands({ directory, store, plugins, chatSessions, errorLog, shellURL, window: () => lifecycle.window });
+    const commands = await createDesktopCommands({ workContext: (id, signal, sceneId) => workNetwork.context(id, signal, sceneId), directory, store, plugins, chatSessions, errorLog, shellURL, window: () => lifecycle.window });
     const { approvalDialogs } = commands;
     startupNotice = commands.startupNotice || startupNotice;
     const portalController = await createPortalController({
@@ -189,7 +219,9 @@ export function createDesktopApplication(options: DesktopOptions) {
       window: () => lifecycle.window, shellURL, isQuitting: () => lifecycle.quitting,
       recoveryBlocked: () => portalController.recoveryBlocked, errorLog
     });
-    home = await createDesktopHome({ directory, assets, secretStorage, store, window: () => lifecycle.window, handle });
+    const desktopHome = await createDesktopHome({ directory, assets, secretStorage, store, window: () => lifecycle.window, handle, network: connectorNetwork,
+      log: (event, fields) => errorLog.info('home-viewer', JSON.stringify({ event, ...fields })) });
+    home = desktopHome.home;
     registerShellIpc({
       handle, exclusive, directory, store, localFiles, attachmentDownloads, approvalDialogs,
       window: () => lifecycle.window, browser: () => lifecycle.browser
@@ -209,6 +241,7 @@ export function createDesktopApplication(options: DesktopOptions) {
     const snapshot = chat.registerSessions(handle, exclusive, () => portalController.notice, () => closePluginSessions());
     registerPortalIpc({
       handle, exclusive, controller: portalController, snapshot,
+      network: subagentNetwork, isQuitting: () => lifecycle.quitting,
       beforeSave: () => { cancelTownPairing?.(); approvalDialogs.cancel(); },
       afterSave: async () => {
         closePluginSessions(); proxy.abortAll();
@@ -224,13 +257,18 @@ export function createDesktopApplication(options: DesktopOptions) {
       clearWarning: () => { townWarning = undefined; },
       open: url => lifecycle.browser?.open(url),
     });
-    registerKitsIpc({ handle, exclusive, window: () => lifecycle.window, store, kitInstaller });
+    registerKitsIpc({ handle, exclusive, window: () => lifecycle.window, store, kitInstaller, homeConnectors: desktopHome.connectors });
     desktopPlugins.registerIpc(handle, exclusive);
     registerDshIpc(handle, dshPlugins!, () => lifecycle.window);
     const chatIpc = registerChatIpc({
       handle, directory, store, portal, proxy, chatSessions,
       window: () => lifecycle.window, publishPluginEvent: topic => publishPluginEvent(topic)
     });
+    workNetwork.readTasks = chatIpc.taskSnapshot;
+    workNetwork.readDetails = chatIpc.taskDetails;
+    const collectWork = () => void workNetwork.collectResults().catch(error => errorLog.report('work-results', error));
+    const workResultsTimer = setInterval(collectWork, 4000);
+    app.once('will-quit', () => clearInterval(workResultsTimer));
     installApplicationMenu(showWindow, () => {
       showWindow();
       void updates.check();

@@ -10,7 +10,10 @@ resources/heart-portal*
 *.log
 test-results/
 .env*
+/.portal-home.local.json
 plugins/*/dist/
 output
 resources/runtime-bundle.json
 resources/.portal-ready.json
+
+resources/portal-runtime/

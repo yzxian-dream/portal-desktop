@@ -1,11 +1,10 @@
 import { useState } from 'react';
 import { Icon } from '../../shared/icons/icon';
 
-export function ConnectorIcon({ iconUrl }: { iconUrl?: string | null }) {
-  const [failed, setFailed] = useState<string>();
-  return <div className="connector-card-icon" aria-hidden="true">
-    {iconUrl && iconUrl !== failed
-      ? <img src={iconUrl} alt="" referrerPolicy="no-referrer" onError={() => setFailed(iconUrl)} />
-      : <Icon className="connector-line-icon" name="plugin" />}
-  </div>;
+/** Home owns Connector artwork; a failed or old Home icon falls back to the generic app glyph. */
+export function ConnectorIcon({ name, iconURL }: { name: string; iconURL?: string | null }) {
+  const [failedURL, setFailedURL] = useState<string>();
+  return <span className="connector-card-icon" data-connector-name={name} aria-hidden="true">
+    {iconURL && iconURL !== failedURL ? <img src={iconURL} alt="" onError={() => setFailedURL(iconURL)} /> : <Icon className="connector-line-icon" name="web-grid" />}
+  </span>;
 }
