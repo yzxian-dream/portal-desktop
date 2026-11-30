@@ -10,7 +10,7 @@ export class HomeError extends Error {
 export function homeErrorMessage(status: number, code = '') {
   if (code === 'kit_connector_management_disabled') return '当前环境未开放 Connector Kit 快捷管理。';
   if (code === 'kit_connector_full_plan_required') return '此应用需要完整安装流程，暂不支持快捷连接。';
-  if (code === 'kit_connector_enable_changed' || code === 'needs_auth') return '账号或应用范围已变化，请返回详情重新核对。';
+  if (code === 'kit_connector_enable_changed' || code === 'needs_auth') return `账号或应用范围已变化，请返回详情重新核对（${code}）。`;
   if (code === 'kit_connector_enable_in_progress') return '连接或安装正在处理中，请稍后刷新状态。';
   if (code === 'kit_operation_changed') return '应用状态已变化，本次操作未提交，请核对最新状态后重试。';
   if (code === 'kit_operation_in_progress') return '此应用有尚未完成的安装或变更任务，本次操作未提交，请稍后重试。';
@@ -26,6 +26,9 @@ export function homeErrorMessage(status: number, code = '') {
   if (status === 404) return '应用或连接不存在，请刷新后重试。';
   if (code === 'insufficient_scope') return 'Home 登录缺少所需权限，请在「电脑」栏退出 Home 后重新登录，授权全部权限。';
   if (status === 403) return '当前账号没有所需权限，请重新连接并授权。';
+  if (status === 409 && code === 'kit_installation_plan_changed') return '应用安装计划已变化，存在安装冲突，本次未完成连接（kit_installation_plan_changed）。';
+  if (status === 409 && code === 'kit_operation_in_progress') return '此应用正在安装或卸载，请等待完成后刷新状态（kit_operation_in_progress）。';
+  if (status === 409 && code === 'operation_in_progress') return '电脑或账号正在处理其他操作，请稍后刷新状态重试。';
   if (status === 409) return '当前状态与此操作冲突，请核对最新状态后重试。';
   if (status === 429) return '请求过于频繁，请稍后重试。';
   if (status === 507) return '云端存储空间已满。';

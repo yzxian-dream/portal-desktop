@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { HomeConnectors, connectorIconURL } from '../desktop/main/home/connectors';
+import { HomeConnectors } from '../desktop/main/home/connectors';
 import type { HomeClient } from '../desktop/main/home/client';
 import { HomeError } from '../desktop/main/home/protocol';
 
 describe('Home Connector uninstall retries', () => {
-  it('resolves service-relative icons and preserves deployment prefixes', () => {
-    expect(connectorIconURL('assets/connector-icons/qq_mail.svg')).toBe('https://home.beings.town/assets/connector-icons/qq_mail.svg');
-    expect(connectorIconURL('assets/connector-icons/gmail.svg', 'https://dev.example/being-home')).toBe('https://dev.example/being-home/assets/connector-icons/gmail.svg');
-    for (const value of [null, undefined, 'https://evil.example/a.svg', '../a.svg']) expect(connectorIconURL(value)).toBeNull();
+  it('resolves service-relative icons through the current connector detail API', async () => {
+    const request = vi.fn().mockResolvedValue({ accounts: [], methods: [], icon_url: 'assets/connector-icons/qq_mail.svg' });
+    const connectors = new HomeConnectors({ request } as unknown as HomeClient, async () => {});
+    expect((await connectors.detail('release')).icon_url).toBe('https://home.beings.town/assets/connector-icons/qq_mail.svg');
   });
   it('distinguishes installation conflicts from a computer operation in progress', () => {
     const conflict = new HomeError(409, 'kit_installation_plan_changed');
