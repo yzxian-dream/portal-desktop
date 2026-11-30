@@ -1,3 +1,5 @@
+import { ConnectorToolEnablement } from "./connector-tool-enablement";
+import { toolEnablementCard } from "../models/connector-tool-enablement";
 import type { SceneTask } from '../../../shared/types';
 import StatusMark from '../../shared/components/react-bits/status-mark/StatusMark';
 import { Icon } from '../../shared/icons/icon';
@@ -73,7 +75,21 @@ function SubagentActivity({ tasks, onOpen }: { tasks?: SceneTask[]; onOpen?: (ta
     <Icon name="chat-chevron-right" />
   </button>;
 }
-export function ChatActivity({ run, sceneLabel, showDetails = true, showProgress = true, showDuration = true, onOpenSubagents, errorAlreadyShown = false, superseded = false }: {
+export function ChatActivity(props: Parameters<typeof ChatActivityTrace>[0]) {
+  const results = JSON.stringify(props.run.entries.filter(entry =>
+    entry.type === "tool" && entry.done && !entry.error && entry.name?.endsWith("kit_prepare_tool_enablement")
+  ).map(entry => entry.resultDetail || entry.result || ""));
+  const cards = useMemo(() => {
+    if (props.superseded) return [];
+    const payloads: string[] = JSON.parse(results);
+    return payloads.flatMap(text => {
+      const card = toolEnablementCard(text);
+      return card ? [card] : [];
+    }).filter((card, index, all) => all.findIndex(c => c.request_id === card.request_id) === index);
+  }, [results, props.superseded]);
+  return <>{cards.map(card => <ConnectorToolEnablement key={card.request_id} card={card} />)}<ChatActivityTrace {...props} /></>;
+}
+function ChatActivityTrace({ run, sceneLabel, showDetails = true, showProgress = true, showDuration = true, onOpenSubagents, errorAlreadyShown = false, superseded = false }: {
   run: Run; sceneLabel?: string; showDetails?: boolean; showProgress?: boolean; showDuration?: boolean; errorAlreadyShown?: boolean; superseded?: boolean; onOpenSubagents?: (taskIds: string[], selectedId?: string) => void;
 }) {
   const status = run.status || run.outcome || "thinking";

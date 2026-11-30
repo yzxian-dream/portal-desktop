@@ -410,3 +410,16 @@
     animation: none;
   }
 }
+
+
+.connector-enablement-card {
+  margin: 12px 0;
+  padding: 16px;
+  border: 1px solid var(--border-color, #d6d6d6);
+  border-radius: 12px;
+  max-width: 560px;
+  overflow-wrap: anywhere;
+  p { margin: 8px 0; font-size: 13px; line-height: 1.6; }
+  button { margin: 8px 12px 0 0; padding: 6px 12px; cursor: pointer; }
+  [role="alert"] { color: var(--error-color, #b42318); }
+}

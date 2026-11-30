@@ -177,7 +177,7 @@ export interface HomeConnectorAPI {
   cancel(intentId: string): Promise<HomeConnectorEnableState>;
   openAuthorization(url: string): Promise<void>;
   tools(installationId: string): Promise<HomeConnectorTool[]>;
-  setTool(installationId: string, input: { component_id: string; connection_id: string; export: string; contract_digest: string; request_id: string; expected_revision: number; enabled: boolean; confirm_write: boolean }): Promise<HomeConnectorTool>;
+  setTool(installationId: string, input: { being_profile_id?: string; component_id: string; connection_id: string; export: string; contract_digest: string; request_id: string; expected_revision: number; enabled: boolean; confirm_write: boolean }): Promise<HomeConnectorTool>;
   beingAccess(installationId: string): Promise<HomeConnectorBeingAccess>;
   setBeingAccess(installationId: string, enabled: boolean, expectedRevision: number): Promise<HomeConnectorBeingAccess>;
   lifecycle(installationId: string, action: 'enable' | 'disable' | 'uninstall', expectedRevision: number, requestId?: string): Promise<{ accepted: true } | { accepted: false; message: string }>;

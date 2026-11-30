@@ -84,3 +84,13 @@ describe('Home Connector transport', () => {
     expect(openExternal).not.toHaveBeenCalled();
   });
 });
+
+
+it('forwards the card Being binding without changing the tool write body', async () => {
+  const client = transport(); client.request.mockResolvedValue({});
+  const api = new HomeConnectors(client as never, vi.fn());
+  const input = { being_profile_id: 'profile', component_id: 'component', connection_id: 'account', export: 'write', contract_digest: 'digest', request_id: 'request', expected_revision: 2, enabled: true, confirm_write: true };
+  await api.setTool('installation', input);
+  expect(client.request.mock.calls[0][0]).toBe('/v1/me/kit-installations/installation/connector-tools');
+  expect(JSON.parse(client.request.mock.calls[0][1].body)).toEqual(input);
+});
