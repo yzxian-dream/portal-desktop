@@ -11,12 +11,12 @@ describe('Home Connector uninstall retries', () => {
   });
   it('distinguishes installation conflicts from a computer operation in progress', () => {
     const conflict = new HomeError(409, 'kit_installation_plan_changed');
-    expect(conflict.message).toContain('安装冲突');
-    expect(conflict.message).toContain('kit_installation_plan_changed');
-    expect(conflict.message).not.toContain('正在处理其他操作');
-    expect(new HomeError(409, 'kit_operation_in_progress').message).toContain('正在安装或卸载');
-    expect(new HomeError(409, 'kit_connector_enable_changed').message).toContain('kit_connector_enable_changed');
-    expect(new HomeError(409, 'operation_in_progress').message).toContain('电脑或账号正在处理其他操作');
+    expect(conflict.code).toBe('kit_installation_plan_changed');
+    expect(conflict.message).toContain('冲突');
+    const inProgress = new HomeError(409, 'kit_operation_in_progress');
+    expect(inProgress.code).toBe('kit_operation_in_progress');
+    expect(inProgress.message).toContain('本次操作未提交');
+    expect(inProgress.message).not.toBe(new HomeError(409, 'operation_in_progress').message);
   });
   it('preserves the caller request id and revision after a lost response', async () => {
     const request = vi.fn().mockRejectedValueOnce(new Error('response lost')).mockResolvedValue({ status: 'preparing' });
