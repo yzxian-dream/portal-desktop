@@ -12,7 +12,10 @@ function fixture(shell = 'beings://desktop/') {
   const report = vi.fn(() => '安全错误信息');
   const upstream = vi.fn<typeof fetch>().mockImplementation(async () => new Response(sse, { headers: { 'Content-Type': 'text/event-stream' } }));
   const network = new SubagentModelNetwork(() => shell, report, upstream);
-  const save = vi.fn(async (_input: SaveSettings, request: typeof fetch) => { await probeSubagentModel(model, request); return snapshot; });
+  const save = vi.fn(async (input: SaveSettings, request: typeof fetch) => {
+    await probeSubagentModel(model, request, input.subagentSetup ? 'custom' : 'loom');
+    return snapshot;
+  });
   network.save = save;
   const prepared = network.prepare(input, 'alice');
   const request = (options: RequestInit = {}, url = endpoint) => new Request(url, {
@@ -25,7 +28,9 @@ function fixture(shell = 'beings://desktop/') {
 it.each(['beings://desktop/', 'http://localhost:5173/'])('relays the actual model body and response from %s', async shell => {
   const { network, upstream, save, request, prepared } = fixture(shell);
   expect(prepared.url).toBe(endpoint);
-  expect(JSON.parse(prepared.body)).toMatchObject({ model: 'glm5.3flash', stream: true, tool_choice: 'none' });
+  expect(JSON.parse(prepared.body)).toMatchObject({ model: 'glm5.3flash', stream: true });
+  expect(JSON.parse(prepared.body)).not.toHaveProperty('tools');
+  expect(JSON.parse(prepared.body)).not.toHaveProperty('tool_choice');
   expect(prepared.body).not.toMatch(/workspace|allowExec|portalBinary|private-token/);
   const response = await network.handle(request());
   expect(response.status).toBe(200);

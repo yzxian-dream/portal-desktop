@@ -5,8 +5,12 @@ export class SubagentProbeError extends Error {
 }
 
 /** A real, side-effect-free generation must succeed before a model is applied. */
-export async function probeSubagentModel(model: { provider: string; model: string; api?: string; base_url?: string; api_key?: string }, request: typeof fetch = fetch) {
-  const { api, url, body } = subagentModelRequest(model);
+export async function probeSubagentModel(
+  model: { provider: string; model: string; api?: string; base_url?: string; api_key?: string },
+  request: typeof fetch = fetch,
+  source: 'loom' | 'custom' = 'custom',
+) {
+  const { api, url, body } = subagentModelRequest(model, source);
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (api === 'anthropic-messages') {
     headers['x-api-key'] = model.api_key || '';

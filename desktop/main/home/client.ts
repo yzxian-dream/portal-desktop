@@ -141,6 +141,13 @@ export class HomeClient {
       return result;
     } finally { this.requests.delete(request); }
   }
+  async withNativeAuthorization<T>(connect: (token: string) => Promise<T>): Promise<T> {
+    const generation = this.generation;
+    if (!this.saved) throw new HomeError(401, '');
+    if (this.saved.tokens.expires <= Date.now() + 60_000) await this.refreshToken();
+    if (!this.saved || generation !== this.generation) throw new HomeError(401, '');
+    return connect(this.saved.tokens.access);
+  }
   cancelLogin() { this.cancelAuth?.(); }
   async login(changed: () => void) {
     if (this.cancelAuth) return;

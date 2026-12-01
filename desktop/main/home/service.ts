@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Connection } from '../chat/connection';
 import type { HomeAction, HomeComputer, HomeOperation, HomeState } from '../../shared/home';
 import type { HomeClient } from './client';
+import type { HomeWebTools } from './web-tools';
 import { HomeError, ticketURL } from './protocol';
 export interface HomeMe {
   user: { id: string }; username: string | null;
@@ -22,7 +23,7 @@ export class HomeService {
   private me?: HomeMe;
   beforeLogout?: () => Promise<void>;
   constructor(private client: HomeClient, private viewer: Viewer, private connection: () => Connection | null,
-    private publish: (state: HomeState) => void) {}
+    private publish: (state: HomeState) => void, readonly webTools?: HomeWebTools) {}
   update(patch: Partial<HomeState> = {}) {
     this.state = { ...this.state, ...patch, contextVersion: `${this.client.sessionVersion}:${this.generation}`, authenticated: this.client.authenticated, authenticating: this.client.authenticating };
     this.publish(this.state); return this.state;
@@ -30,7 +31,7 @@ export class HomeService {
   contextChanged() {
     const key = this.connection()?.endpoint || '';
     if (this.context === key) return;
-    this.context = key; this.generation++; this.client.cancelRequests(); this.me = undefined; this.refreshFlight = undefined;
+    this.context = key; this.generation++; this.webTools?.close(); this.client.cancelRequests(); this.me = undefined; this.refreshFlight = undefined;
     this.viewer.close(); this.state = { authenticated: this.client.authenticated, authenticating: this.client.authenticating, viewer: 'closed' };
     this.update();
   }
@@ -106,7 +107,7 @@ export class HomeService {
     if (action === 'close') { this.viewIntent++; this.viewer.close(); return Promise.resolve(this.state); }
     if (action === 'cancel-login') { this.client.cancelLogin(); return Promise.resolve(this.update()); }
     if (action === 'logout') {
-      this.generation++; this.viewer.close(); this.me = undefined; this.refreshFlight = undefined; this.actionFlight = undefined;
+      this.generation++; this.webTools?.close(); this.viewer.close(); this.me = undefined; this.refreshFlight = undefined; this.actionFlight = undefined;
       this.state = { authenticated: false, authenticating: false, viewer: 'closed' };
       return Promise.resolve(this.beforeLogout?.()).then(() => this.client.logout()).then(() => this.update()).catch(error => this.update({ error: error.message }));
     }
@@ -178,5 +179,5 @@ export class HomeService {
     this.update({ computer: queued.computer, operation: queued.operation, pending: kind });
     return this.state;
   }
-  dispose() { this.generation++; this.client.cancelRequests(); this.client.cancelLogin(); this.viewer.close(); }
+  dispose() { this.generation++; this.webTools?.close(); this.client.cancelRequests(); this.client.cancelLogin(); this.viewer.close(); }
 }

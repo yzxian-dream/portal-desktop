@@ -7,6 +7,7 @@ import { HomeClient } from './client';
 import { HomeFiles } from './files';
 import { registerHomeIpc } from './ipc';
 import { HomeService } from './service';
+import { HomeWebTools } from './web-tools';
 import { HomeViewer } from './viewer';
 import { HomeConnectors } from './connectors';
 import type { ConnectorNetwork } from './network';
@@ -22,7 +23,7 @@ export async function createDesktopHome(options: {
   const home = new HomeService(homeClient, homeViewer, () => store.connection, state => {
     const window = getWindow();
     if (window && !window.isDestroyed()) window.webContents.send('beings:home-state', state);
-  });
+  }, new HomeWebTools(homeClient, directory, () => store.connection));
   try { await homeClient.load(); home.update(); }
   catch { home.update({ error: '无法读取 Home 登录信息，请重新连接。' }); }
   const homeFiles = new HomeFiles(homeClient, home, {
