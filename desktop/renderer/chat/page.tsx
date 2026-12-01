@@ -76,6 +76,8 @@ import {useMessageMenu} from '../shared/components/message-menu';
 import {startsTimeGroup,messageTimeLabel,fullMessageTime} from '../shared/lib/message-time';
 import { CopyMessage } from '../shared/components/copy-message';
 import { TemperatureGlow, ChatActivity } from "./components/messages";
+import { ConnectorConnection } from "./components/connector-connection";
+import { connectorConnectionActivity, connectorConnectionLink } from "./models/connector-connection";
 import { ChatStatusRow, SystemStatusRow } from './components/status-row';
 import { SceneLoading } from './components/scene-loading';
 import { ChatSettings } from "./components/settings";
@@ -243,9 +245,22 @@ export function ChatView({
   const visibleItems=historyWindow.items;
   const progressRuns = quietProgressRuns(timelineItems);
   const latestRunByScene = new Map<string | undefined, string>();
+  let latestConnectorReply: Message | undefined;
   for (const item of timelineItems) {
     if (item.kind === 'run' && !item.autonomousOrigin) latestRunByScene.set(item.sceneId, item.id);
+    if (item.kind === 'message' && item.sceneId === state.currentScene.sceneId) {
+      if (item.role === 'user') latestConnectorReply = undefined;
+      else if (item.role === 'being') latestConnectorReply = item;
+    }
   }
+  const connectorReplyText = parent !== window && location.protocol === 'beings:' &&
+    latestConnectorReply && !latestConnectorReply.streaming && !latestConnectorReply.interim
+    ? latestConnectorReply.text : '';
+  const connectorLink = useMemo(() => connectorConnectionLink(connectorReplyText), [connectorReplyText]);
+  const showConnectorLink = connectorLink && !visibleItems.some(item =>
+    item.kind === 'run' && item.sceneId === state.currentScene.sceneId &&
+    (item.autonomousOrigin || item.id === latestRunByScene.get(item.sceneId)) &&
+    item.entries.some(entry => connectorConnectionActivity(entry) === connectorLink));
   const visibleBubbleIds = new Set(visibleItems.flatMap(item => item.kind === 'message' && item.role !== 'system' ? item.sourceMessageIds || [item.id] : []));
   const bubbleNotices = new Map<string, Message[]>();
   const attachedNoticeIds = new Set<string>();
@@ -811,6 +826,8 @@ export function ChatView({
                       onPlace={!keywordNavigation ? undefined : openFromFlow}
                     />}</ImageGenerationAnswer>}
                 </MessageHoverRow>
+                {showConnectorLink && item.id === latestConnectorReply?.id &&
+                  <ConnectorConnection key={connectorLink} releaseId={connectorLink} />}
                 </>}
               </div>
               </Fragment>

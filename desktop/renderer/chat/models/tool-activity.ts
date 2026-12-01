@@ -1,5 +1,7 @@
 import { connectorImport, isConnectorImportId } from '../../../shared/connector-resources';
 import type { ActivityEntry } from './chat';
+import { toolEnablementActivity } from './connector-tool-enablement';
+import { connectorConnectionActivity } from './connector-connection';
 import { localFileReference } from '../../../shared/local-file';
 
 const DETAIL_LIMIT = 20_000;
@@ -44,16 +46,46 @@ export function completeToolActivity(entries: ActivityEntry[], data: Payload): A
   const exact = id && entries.find(entry => entry.type === 'tool' && entry.toolCallId === id);
   const candidates = exact ? [exact] : entries.filter(entry =>
     entry.type === 'tool' && !entry.done && (!data.name || entry.name === data.name));
-  if (candidates.length !== 1 || candidates[0].done) return;
-  const entry = candidates[0];
-  if (id && entry.toolCallId && entry.toolCallId !== id) return;
-  if (id) entry.toolCallId = id;
+  const entry = candidates.length === 1 ? candidates[0] : undefined;
+  if (entry?.done || (id && entry?.toolCallId && entry.toolCallId !== id)) return;
+  if (!entry && (id || candidates.length < 2)) return;
   const result = object(data.result);
   let detail = contentText(data.content) || contentText(result.content) ||
     (typeof data.result === 'string' ? data.result : '') ||
     [data.stdout ?? result.stdout, data.stderr ?? result.stderr].filter(value => typeof value === 'string' && value).join('\n') ||
     contentText(data.summary);
   const metadata = { ...result, ...data };
+  const exitCode = finite(metadata.exit_code);
+  const error = typeof metadata.is_error === 'boolean' ? metadata.is_error
+    : typeof metadata.isError === 'boolean' ? metadata.isError : exitCode !== undefined && exitCode !== 0;
+  if (!entry) {
+    if (error) return;
+    // A Home reference identifies its own binding. Preserve it without assigning
+    // the rest of an identity-free result to any of the pending calls.
+    const resultDetail = bounded(detail);
+    for (const candidate of candidates) {
+      const marketResult = { ...candidate, done: true, resultDetail };
+      const release = connectorConnectionActivity(marketResult);
+      if (release) {
+        const activityId = `connector-connection-${release}`;
+        if (entries.some(item => item.id === activityId)) return;
+        const activity = { ...marketResult, id: activityId, toolCallId: undefined };
+        entries.push(activity);
+        return activity;
+      }
+      const receipt = toolEnablementActivity({ ...candidate, done: true, resultDetail });
+      if (receipt?.kind !== 'connector_tool_enablement_reference') continue;
+      const { installation_id } = jsonObject(candidate.inputDetail || '');
+      if (typeof installation_id === 'string' && installation_id !== receipt.installation_id) continue;
+      const activityId = `tool-enablement-${receipt.request_id}`;
+      if (entries.some(item => item.id === activityId)) return;
+      const activity = { type: 'tool', id: activityId, name: candidate.name, done: true, toolEnablement: receipt };
+      entries.push(activity);
+      return activity;
+    }
+    return;
+  }
+  if (id) entry.toolCallId = id;
   const structured = object(data.structuredContent || result.structuredContent);
   const actInput = entry.name === 'act' ? jsonObject(entry.inputDetail || '').body : undefined;
   const actCommand = typeof actInput === 'string' ? actInput.trim() : '';
@@ -68,10 +100,9 @@ export function completeToolActivity(entries: ActivityEntry[], data: Payload): A
   const downloadReference = name === 'workspace_file_download_reference' || /^workspace_file_download_reference(?:\s|$)/.test(actCommand);
   if (downloadReference) detail = '短期下载引用不显示在工具记录中。';
   entry.done = true;
-  entry.exitCode = finite(metadata.exit_code);
+  entry.exitCode = exitCode;
   // Explicit flags win; stderr alone is not failure (e.g. PowerShell progress).
-  entry.error = typeof metadata.is_error === 'boolean' ? metadata.is_error
-    : typeof metadata.isError === 'boolean' ? metadata.isError : entry.exitCode !== undefined && entry.exitCode !== 0;
+  entry.error = error;
   entry.resultDetail = bounded(detail);
   entry.nextAction = entry.error ? typeof metadata.next_action === 'string' ? bounded(metadata.next_action)
     : '查看错误详情，修正命令、输入文件或授权问题后再试。' : undefined;

@@ -1,4 +1,5 @@
 import { WorkModel } from './work';
+import type { HomeConnectorCatalogItem } from '../../../shared/home';
 import type {
   DesktopAPI,
   Snapshot,
@@ -603,7 +604,11 @@ export class AppModel extends Store {
     this.changed();
   }
   openPluginSettings() { this.beginSettingsRoute("plugins"); }
-  openAppSettings() { this.beginSettingsRoute("apps"); }
+  connectorConnectionRequest?: HomeConnectorCatalogItem;
+  openAppSettings(connector?: HomeConnectorCatalogItem) {
+    this.connectorConnectionRequest = connector;
+    this.beginSettingsRoute("apps");
+  }
   openWorkAgentSettings() { this.beginSettingsRoute("work-agents"); }
   openPortalSettings() {
     this.beginSettingsRoute("portal");

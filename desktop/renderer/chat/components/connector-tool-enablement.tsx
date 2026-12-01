@@ -1,39 +1,31 @@
 import { useEffect, useState } from "react";
 import type { HomeConnectorTool } from "../../../shared/home";
-import {
-	confirmEnablement,
-	readEnablement,
-	type ToolEnablementCard,
-} from "../models/connector-tool-enablement";
+import { chatConnectorToolEnablement } from "../../shared/services/connector-resources";
+import type { ToolEnablementCard, ToolEnablementRequest } from "../models/connector-tool-enablement";
 
 export function ConnectorToolEnablement({
 	card,
 }: {
-	card: ToolEnablementCard;
+	card: ToolEnablementRequest;
 }) {
-	const api = window.beings?.home?.connectors;
 	const [view, setView] = useState<{
 		tool: HomeConnectorTool;
 		account: string;
+		confirmation: ToolEnablementCard;
 	}>();
 	const [status, setStatus] = useState("loading");
 	const [error, setError] = useState("");
 	useEffect(() => {
-		let active = true;
-		if (!api) {
-			setError("请在已登录 Home 的客户端中打开此卡片。");
-			setStatus("failed");
-			return;
-		}
-		void readEnablement(api, card).then(
+		const controller = new AbortController();
+		void chatConnectorToolEnablement.read(card, controller.signal).then(
 			(result) => {
-				if (active) {
+				if (!controller.signal.aborted) {
 					setView(result);
 					setStatus(result.tool.enabled ? "enabled" : "pending");
 				}
 			},
 			() => {
-				if (active) {
+				if (!controller.signal.aborted) {
 					setError(
 						"无法核验工具、账号或授权，可能已过期。请让 Being 重新申请。",
 					);
@@ -41,16 +33,14 @@ export function ConnectorToolEnablement({
 				}
 			},
 		);
-		return () => {
-			active = false;
-		};
-	}, [api, card]);
+		return () => controller.abort();
+	}, [card]);
 	const confirm = async () => {
-		if (!api || status !== "pending") return;
+		if (status !== "pending" || !view) return;
 		setStatus("saving");
 		setError("");
 		try {
-			const tool = await confirmEnablement(api, card);
+			const tool = await chatConnectorToolEnablement.confirm(view.confirmation);
 			setView((current) => current && { ...current, tool });
 			setStatus("enabled");
 		} catch {

@@ -90,6 +90,7 @@ export interface ActivityEntry {
   artifactPath?: string;
   workspaceFile?: import('../../../shared/connector-resources').ConnectorImportReceipt;
   workspaceError?: string;
+  toolEnablement?: import('./connector-tool-enablement').ToolEnablementRequest;
   done?: boolean;
   error?: boolean;
   duration?: number;

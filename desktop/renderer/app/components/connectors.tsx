@@ -401,7 +401,7 @@ export function ConnectorSettings({ model, onDetailChange }: { model: AppModel; 
     }
   };
 
-  const connect = async (kit: HomeConnectorCatalogItem, account?: HomeConnectorAccount, chosenMethod?: string, forceWeixinQR = false) => {
+  const connect = async (kit: HomeConnectorCatalogItem, account?: HomeConnectorAccount, chosenMethod?: string, forceWeixinQR = false, fromChat = false) => {
     if (!api) return;
     const preparedQR = !account && page.current?.release_id === kit.release_id && preview && isWeixinPreview(preview) ? preview : undefined;
     if (page.current?.release_id === kit.release_id && (detail?.pairing === 'weixin_qr' || preparedQR || forceWeixinQR)) {
@@ -416,8 +416,13 @@ export function ConnectorSettings({ model, onDetailChange }: { model: AppModel; 
     setPendingConnection(page.current ? undefined : kit.release_id); setFlow(undefined); setBusy(true); setError(''); setPreview(undefined); setValues({}); setAdopt(false);
     try {
       await syncing.current;
-      const nextDetail = await api.detail(kit.release_id);
-      if (request !== navigation.current) return;
+      if (fromChat) {
+        enter(kit);
+        await restorePending();
+      }
+      const nextDetail = fromChat ? await refreshDetail(kit.release_id) : await api.detail(kit.release_id);
+      if (!nextDetail || request !== navigation.current) return;
+      if (fromChat && nextDetail.accounts.some(account => account.installation_ids.length)) return;
       setDetail(nextDetail);
       if (account) {
         const selectedAccountId = account.id;
@@ -473,6 +478,18 @@ export function ConnectorSettings({ model, onDetailChange }: { model: AppModel; 
     } catch (e) { if (request === navigation.current) setError(publicErrorMessage(e, '无法连接应用。')); }
     finally { mutating.current = false; if (request === navigation.current) { setBusy(false); setPendingConnection(undefined); } }
   };
+
+  const requestedConnector = model.connectorConnectionRequest;
+  useEffect(() => {
+    if (!api || !requestedConnector) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active || model.connectorConnectionRequest !== requestedConnector) return;
+      model.connectorConnectionRequest = undefined;
+      void connect(requestedConnector, undefined, undefined, false, true);
+    });
+    return () => { active = false; };
+  }, [api, model, requestedConnector]);
 
   const confirmConnection = async () => {
     if (!selected || !preview) return;

@@ -6,6 +6,8 @@ import { dshRuntime } from '../../plugins/dsh/runtime';
 import { CLIPBOARD_TEXT_MAX_LENGTH } from '../../../shared/clipboard';
 import type { WorkSceneProgress } from '../../../shared/work-split';
 import type { WorkGoal, WorkItem } from '../../../shared/work';
+import { confirmEnablement, readEnablement, validateToolEnablementCard, validateToolEnablementRequest } from '../../chat/models/connector-tool-enablement';
+import { connectableApp, validConnectorRelease } from '../../chat/models/connector-connection';
 
 /** This is the only shell bridge into the separate, sandboxed Loom document. */
 export function useChatBridge(
@@ -106,6 +108,53 @@ export function useChatBridge(
       if (!message || typeof message !== "object") return;
       if (message.revision !== new URL(target.src).searchParams.get("revision"))
         return;
+      if (message.type === 'beings:connector-connection') {
+        const port = event.ports[0];
+        if (!port) return;
+        const api = app.api.home?.connectors;
+        const { operation, releaseId } = message;
+        if (!api || !validConnectorRelease(releaseId) || !['read', 'open'].includes(operation)) {
+          port.postMessage({ error: '无法核验连接入口' });
+          port.close();
+          return;
+        }
+        const source = target.src;
+        void api.appDetail(releaseId).then(detail => {
+          const connector = connectableApp(detail, releaseId);
+          if (operation === 'open') {
+            if (!connector || frame.current !== target || target.src !== source) {
+              port.postMessage({ error: '应用状态已变化' });
+              return;
+            }
+            app.openAppSettings(connector);
+            port.postMessage({ value: true });
+            return;
+          }
+          port.postMessage({ value: connector && {
+            name: connector.name,
+            description: connector.account_providers.includes('excel')
+              ? '连接 Microsoft 账号，让 Being 读取 Excel 工作簿、更新单元格。'
+              : connector.description.trim(),
+          } });
+        }, () => port.postMessage({ error: '无法读取应用' })).finally(() => port.close());
+        return;
+      }
+      if (message.type === 'beings:connector-tool-enablement') {
+        const port = event.ports[0];
+        if (!port) return;
+        const api = app.api.home?.connectors;
+        const read = message.operation === 'read' ? validateToolEnablementRequest(message.card) : undefined;
+        const confirm = message.operation === 'confirm' ? validateToolEnablementCard(message.card) : undefined;
+        const work = api && (confirm ? confirmEnablement(api, confirm) : read && readEnablement(api, read));
+        if (!work) {
+          port.postMessage({ error: '无法核验开启请求' });
+          port.close();
+          return;
+        }
+        void work.then(value => port.postMessage({ value }), () => port.postMessage({ error: '无法核验工具或授权' }))
+          .finally(() => port.close());
+        return;
+      }
       if (message.type === 'beings:work-titles-request' && app.work.endpoint) {
         const source = target.src;
         void Promise.all([app.work.workRequest<WorkItem[]>('items'), app.work.workRequest<WorkGoal[]>('goals')]).then(([items, goals]) => {
