@@ -33,15 +33,16 @@ export class AppModel extends Store {
   startup: "loading" | "ready" | "error" = "loading";
   view = "chat";
   readonly work = new WorkModel();
-  openWork = (taskId?: string) => {
-    if (this.view !== "work") this.chatSplitOpen = false;
+  openWork = (taskId?: string, alongsideChat = false) => {
+    if (alongsideChat || this.view !== "work") this.chatSplitOpen = true;
     this.work.configure(this.snapshot?.settings.endpoint || "");
     if (taskId) {
       this.work.projectId = ''; this.work.filter = 'all'; this.work.query = '';
       if (isWorkProjectId(taskId)) this.work.selectProject(taskId);
       else this.work.select(taskId);
       if (this.view === 'work') void this.work.refresh();
-    } else this.work.openHome();
+    } else if (!alongsideChat) this.work.openGoals();
+    else if (this.view !== 'work') this.work.openPanel('items');
     this.closeSubagentTasks();
     this.navigate("work");
   };
@@ -77,7 +78,6 @@ export class AppModel extends Store {
   chatSbsOrigin?: string;
   chatSbsPhase?: string;
   chatSbsSceneId?: string;
-  chatSessionCreateRequest = 0;
   chatSceneActivity: Record<string, ChatSceneActivity> = {};
   private readSceneReplies = new Set<string>();
   setChatSceneActivity(activity: Record<string, ChatSceneActivity>) {
@@ -223,51 +223,12 @@ export class AppModel extends Store {
   formError = "";
   portalNameHelp = "";
   private nameEdited = false;
+  private permissionModeEdited = false;
   private defaultsRevision = 0;
   private initializeRevision = 0;
   private defaultsTimer?: ReturnType<typeof setTimeout>;
   private toastTimer?: ReturnType<typeof setTimeout>;
   post: (data: unknown) => void = () => {};
-  private pendingWorkHomeSend?: { id: string; finish: (ok: boolean) => void };
-  finishWorkHomeSend(id: string, ok: boolean) {
-    if (this.pendingWorkHomeSend?.id === id) this.pendingWorkHomeSend.finish(ok);
-  }
-  async sendWorkHomeMessage() {
-    const draft = this.work.homeDraft;
-    const message = draft.trim();
-    if (!message || this.work.homeSending) return;
-    const endpoint = this.work.endpoint;
-    const source = this.chatSource;
-    const current = this.snapshot?.chatScene?.scene_id;
-    const sceneId = this.snapshot?.chatSessions?.[0]?.scene_id || current;
-    if (!sceneId || !source || this.chatLoading) throw new Error('Being 主对话正在连接，请稍后再试。');
-
-    this.work.homeSending = true;
-    this.work.changed();
-    try {
-      if (sceneId !== current) await this.changeChatSession('select', sceneId);
-      if (source !== this.chatSource || sceneId !== this.snapshot?.chatScene?.scene_id)
-        throw new Error('Being 对话已切换，任务草稿已保留。');
-      const id = crypto.randomUUID();
-      const revision = new URL(source).searchParams.get('revision');
-      await new Promise<void>((resolve, reject) => {
-        const finish = (ok: boolean) => {
-          clearTimeout(timer);
-          if (this.pendingWorkHomeSend?.id === id) this.pendingWorkHomeSend = undefined;
-          if (ok) resolve();
-          else reject(new Error('未确认 Being 主对话已接收，请检查对话后再重试。'));
-        };
-        const timer = setTimeout(() => finish(false), 8500);
-        this.pendingWorkHomeSend = { id, finish };
-        this.post({ type: 'beings:work-home-send', id, revision, sceneId, text: message, expiresAt: Date.now() + 8000 });
-      });
-      if (endpoint !== this.work.endpoint) return;
-      if (this.work.homeDraft === draft) this.work.homeDraft = '';
-      this.navigate('chat');
-    } finally {
-      if (endpoint === this.work.endpoint) { this.work.homeSending = false; this.work.changed(); }
-    }
-  }
   async draftWorkMessage(text: string, originSceneId?: string) {
     const source = this.chatSource;
     const currentSceneId = this.snapshot?.chatScene?.scene_id;
@@ -456,6 +417,12 @@ export class AppModel extends Store {
     // only publishes changes, so a scene switch must retain its last status.
     if (!sameBeing || reload) { this.chatSbsOrigin = undefined; this.chatSbsPhase = undefined; }
     this.snapshot = next;
+    if (this.form && this.formBaseline && this.formIdentity === this.connectionIdentity()) {
+      // External permission changes must not be undone by an unrelated draft save.
+      const permissionMode = next.settings.permissionMode ?? 'supervised';
+      if (!this.permissionModeEdited) this.form = { ...this.form, permissionMode };
+      this.formBaseline = { ...this.formBaseline, permissionMode };
+    }
     this.workspace.snapshot(next);
     if (next.settings.hasToken && (!this.chatSource || reload)) {
       this.localHistory.clear();
@@ -463,12 +430,12 @@ export class AppModel extends Store {
       this.readSceneReplies.clear();
       this.sbsKnown = false;
       this.chatLoading = true;
-      if (!sameChat) this.chatHistoryScope = this.savedChatHistoryScope();
+      if (!sameChat) this.chatHistoryScope = next.chatScene ? "current" : "all";
       this.chatHistoryScopeKnown = false;
       this.connection = "connecting";
       this.chatSource = `beings://chat/?name=${encodeURIComponent(next.settings.being)}&history_scope=${encodeURIComponent(next.settings.endpoint)}&history_limit=${this.chatHistoryLimit}&scene_scope=${this.chatHistoryScope}&scene_strict=1&theme=${this.colorScheme}&revision=${crypto.randomUUID()}`;
       if (next.chatScene) {
-        this.chatSource += `&scene_id=${encodeURIComponent(next.chatScene.scene_id)}&scene_label=${encodeURIComponent(next.chatScene.scene_meta.scene_label)}`;
+        this.chatSource += `&main_scene_id=${encodeURIComponent(next.chatSessions?.[0]?.scene_id || next.chatScene.scene_id)}&scene_id=${encodeURIComponent(next.chatScene.scene_id)}&scene_label=${encodeURIComponent(next.chatScene.scene_meta.scene_label)}`;
       }
     }
     if (!next.settings.hasToken) {
@@ -511,18 +478,18 @@ export class AppModel extends Store {
   finishHistoryTarget(sceneId: string, seq: number, ok: boolean) {
     if (this.historyTarget?.sceneId !== sceneId || this.historyTarget.seq !== seq) return;
     this.historyTarget = undefined;
-    if (!ok) this.toast('未能定位这条对话，请刷新场景动态后重试。');
+    if (!ok) this.toast('未能定位这条对话，请刷新对话动态后重试。');
   }
-  async changeChatSession(operation: "create" | "bind" | "select" | "rename" | "delete", value: string, sceneId?: string, historySeq?: number) {
+  async changeChatSession(operation: "select", value: string, historySeq?: number) {
     const endpoint = this.snapshot?.settings.endpoint;
     if (!endpoint) throw new Error("请先连接 Being。");
     const request = ++this.sessionChange;
-    const next = await this.api.changeChatSession(operation, value, endpoint, sceneId);
+    const next = await this.api.changeChatSession(operation, value, endpoint);
     if (this.snapshot?.settings.endpoint !== endpoint || request !== this.sessionChange) return;
     this.applySnapshot(next);
-    this.historyTarget = operation === 'select' && next.chatScene && Number.isSafeInteger(historySeq) && historySeq! > 0
+    this.historyTarget = next.chatScene && Number.isSafeInteger(historySeq) && historySeq! > 0
       ? { endpoint, sceneId: next.chatScene.scene_id, seq: historySeq! } : undefined;
-    this.chatHistoryScope = this.historyTarget ? "current" : this.savedChatHistoryScope();
+    this.chatHistoryScope = "current";
     this.navigate("chat");
     this.postCurrentSession();
   }
@@ -534,21 +501,9 @@ export class AppModel extends Store {
       revision: new URL(this.chatSource).searchParams.get("revision"),
     });
   }
-  private get chatHistoryScopeKey() {
-    return `beings:scene-history-scope:${JSON.stringify([this.snapshot?.settings.endpoint, this.snapshot?.chatScene?.scene_id])}`;
-  }
-  private savedChatHistoryScope(): HistoryScope {
-    if (!this.snapshot?.chatScene) return "all";
-    try {
-      if (localStorage.getItem(this.chatHistoryScopeKey) === "all") return "all";
-    } catch { /* Optional preference. */ }
-    return "current";
-  }
   changeChatHistoryScope(scope: HistoryScope) {
     if (!this.chatSource || this.chatLoading || !this.chatHistoryScopeKnown || (scope === "current" && !this.snapshot?.chatScene)) return;
     this.chatHistoryScope = scope;
-    try { localStorage.setItem(this.chatHistoryScopeKey, scope); }
-    catch { /* Keep the view usable when local storage is unavailable. */ }
     this.navigate("chat");
     this.post({ type: "beings:history-scope", scope, revision: new URL(this.chatSource).searchParams.get("revision") });
   }
@@ -897,6 +852,7 @@ export class AppModel extends Store {
     this.formIdentity = this.connectionIdentity();
     this.formBaseline = { ...this.form };
     this.nameEdited = false;
+    this.permissionModeEdited = false;
     this.formError = "";
     this.portalNameHelp = "已有本机 Portal 时默认沿用名称，也可以自行修改。";
     this.changed();
@@ -904,6 +860,7 @@ export class AppModel extends Store {
   }
   closeSettings() {
     this.formBaseline = undefined;
+    this.permissionModeEdited = false;
     this.settingsOpen = false;
     this.settingsRoute = "";
     this.settingsForwardRoute = "";
@@ -916,6 +873,7 @@ export class AppModel extends Store {
     if (!this.form) return;
     this.form = { ...this.form, [key]: value };
     if (key === "portalName") this.nameEdited = true;
+    if (key === "permissionMode") this.permissionModeEdited = true;
     if (key === "connectionLink") {
       ++this.defaultsRevision;
       clearTimeout(this.defaultsTimer);

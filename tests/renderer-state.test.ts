@@ -331,7 +331,7 @@ describe("React desktop state lifecycle", () => {
     expect(app.chatHistoryScope).toBe('current');
     expect(new URL(app.chatSource).searchParams.get('scene_scope')).toBe('current');
   });
-  it('restores both history views after restart and keeps preferences separate by Being and scene', async () => {
+  it('always starts in main and scopes legacy history jumps to their original conversation', async () => {
     vi.useFakeTimers();
     const saved = new Map<string, string>();
     vi.stubGlobal('localStorage', { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => saved.set(key, value) });
@@ -351,19 +351,19 @@ describe("React desktop state lifecycle", () => {
       expect(app.chatHistoryScope).toBe('current');
       app.changeChatHistoryScope('all');
       const restored = create();
-      expect(restored.chatHistoryScope).toBe('all');
-      expect(new URL(restored.chatSource).searchParams.get('scene_scope')).toBe('all');
-      expect(restored.post).toHaveBeenCalledWith(expect.objectContaining({ type: 'beings:session-select', scope: 'all' }));
+      expect(restored.chatHistoryScope).toBe('current');
+      expect(new URL(restored.chatSource).searchParams.get('scene_scope')).toBe('current');
+      expect(restored.post).toHaveBeenCalledWith(expect.objectContaining({ type: 'beings:session-select', scope: 'current' }));
       expect(create({ ...first, settings: state('river').settings }).chatHistoryScope).toBe('current');
       await restored.changeChatSession('select', second.chatScene.scene_id);
       expect(restored.chatHistoryScope).toBe('current');
       changeChatSession.mockResolvedValue(first);
       await restored.changeChatSession('select', first.chatScene.scene_id);
-      expect(restored.chatHistoryScope).toBe('all');
-      expect(restored.post).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'beings:session-select', scope: 'all' }));
-      await restored.changeChatSession('select', first.chatScene.scene_id, undefined, 42);
       expect(restored.chatHistoryScope).toBe('current');
-      expect(create().chatHistoryScope).toBe('all');
+      expect(restored.post).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'beings:session-select', scope: 'current' }));
+      await restored.changeChatSession('select', first.chatScene.scene_id, 42);
+      expect(restored.chatHistoryScope).toBe('current');
+      expect(create().chatHistoryScope).toBe('current');
       restored.changeChatHistoryScope('current');
       expect(create().chatHistoryScope).toBe('current');
     } finally { vi.unstubAllGlobals(); }
@@ -388,7 +388,7 @@ describe("React desktop state lifecycle", () => {
       }
     } finally { vi.unstubAllGlobals(); }
   });
-  it("updates scene context without showing a toast when switching or renaming", async () => {
+  it("opens a saved history conversation without showing a toast", async () => {
     vi.useFakeTimers();
     const original = { scene_id: "desktop-original", scene_meta: { client: "portal-desktop", scene_label: "日常对话" } };
     const discussion = { scene_id: "desktop-discussion", scene_meta: { client: "portal-desktop", scene_label: "方案讨论" } };
@@ -407,9 +407,6 @@ describe("React desktop state lifecycle", () => {
     expect(app.toastMessage).toBe("");
     expect(app.view).toBe("bonfire");
 
-    await app.changeChatSession("rename", "技术方案", discussion.scene_id);
-    expect(app.snapshot?.chatScene?.scene_meta.scene_label).toBe("技术方案");
-    expect(app.toastMessage).toBe("");
   });
   it("returns to the main scene without closing the right page from the Being shortcut", async () => {
     const main = { scene_id: "desktop-main", scene_meta: { client: "portal-desktop", scene_label: "日常对话" } };
@@ -617,6 +614,96 @@ describe("React desktop state lifecycle", () => {
     await settle();
     expect(app.form?.portalName).toBe("my-portal");
     expect(app.portalNameHelp).toContain("保留你填写的名称");
+    app.closeSettings();
+  });
+  it.each(['supervised', 'full-access'] as const)("saves other draft edits with the latest unedited permission: %s", async initialMode => {
+    const initial = state();
+    initial.settings.permissionMode = initialMode;
+    const nextMode = initialMode === 'supervised' ? 'full-access' : 'supervised';
+    const updated = { ...initial, settings: { ...initial.settings, permissionMode: nextMode } } as Snapshot;
+    const save = vi.fn(async () => updated);
+    const app = new AppModel(api({ save }).value);
+    app.applySnapshot(initial);
+    app.openConnectionSettings('portal');
+    app.editForm('portalName', 'edited-portal');
+    app.editForm('workspace', '/edited-workspace');
+    app.applySnapshot(updated);
+    expect(app.form).toMatchObject({ permissionMode: nextMode, portalName: 'edited-portal', workspace: '/edited-workspace' });
+    expect(app.hasConnectionDraft).toBe(true);
+    await app.saveSettings();
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: nextMode, portalName: 'edited-portal', workspace: '/edited-workspace' }));
+    app.closeSettings();
+  });
+  it("updates permission baselines without creating a draft and retains explicit permission choices", async () => {
+    const initial = state();
+    initial.settings.permissionMode = 'supervised';
+    const updated = { ...initial, settings: { ...initial.settings, permissionMode: 'full-access' } } as Snapshot;
+    const save = vi.fn(async () => initial);
+    const app = new AppModel(api({ save }).value);
+    app.applySnapshot(initial);
+    app.openConnectionSettings('portal');
+    await settle();
+    app.applySnapshot(updated);
+    app.applySnapshot(updated);
+    expect(app.form?.permissionMode).toBe('full-access');
+    expect(app.hasConnectionDraft).toBe(false);
+    app.editForm('permissionMode', 'supervised');
+    app.applySnapshot(updated);
+    expect(app.form?.permissionMode).toBe('supervised');
+    expect(app.hasConnectionDraft).toBe(true);
+    await app.saveSettings();
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: 'supervised' }));
+    app.closeSettings();
+  });
+  it("preserves an explicit choice back to the original permission", () => {
+    const initial = state();
+    initial.settings.permissionMode = 'supervised';
+    const app = new AppModel(api().value);
+    app.applySnapshot(initial);
+    app.openConnectionSettings('portal');
+    app.editForm('permissionMode', 'full-access');
+    app.editForm('permissionMode', 'supervised');
+    app.applySnapshot({ ...initial, settings: { ...initial.settings, permissionMode: 'full-access' } });
+    expect(app.form?.permissionMode).toBe('supervised');
+    expect(app.hasConnectionDraft).toBe(true);
+    app.closeSettings();
+  });
+  it("syncs hidden drafts without losing other edits and clears permission intent on discard", () => {
+    const app = new AppModel(api().value);
+    app.applySnapshot(state());
+    app.openConnectionSettings('portal');
+    app.editForm('portalName', 'edited-portal');
+    app.editForm('workspace', '/edited-workspace');
+    app.editForm('connectionLink', 'https://fixture.test/willow?token=draft');
+    app.returnToClientSettings();
+    const updated = { ...state(), settings: { ...state().settings, permissionMode: 'full-access' } } as Snapshot;
+    app.applySnapshot(updated);
+    app.openConnectionSettings('portal');
+    expect(app.form).toMatchObject({ permissionMode: 'full-access', portalName: 'edited-portal', workspace: '/edited-workspace', connectionLink: 'https://fixture.test/willow?token=draft' });
+    app.editForm('permissionMode', 'supervised');
+    app.discardConnectionDraft();
+    expect(app.form?.permissionMode).toBe('full-access');
+    expect(app.hasConnectionDraft).toBe(false);
+    app.applySnapshot(state());
+    expect(app.form?.permissionMode).toBe('supervised');
+    expect(app.hasConnectionDraft).toBe(false);
+    app.closeSettings();
+  });
+  it.each(['close', 'save', 'connection'] as const)("does not carry permission intent into a new form after %s", async action => {
+    const initial = state();
+    initial.settings.permissionMode = 'supervised';
+    const app = new AppModel(api({ save: async () => ({ ...initial, settings: { ...initial.settings, permissionMode: 'full-access' } }) }).value);
+    app.applySnapshot(initial);
+    app.openConnectionSettings('portal');
+    app.editForm('permissionMode', 'full-access');
+    if (action === 'save') await app.saveSettings();
+    else if (action === 'close') app.closeSettings();
+    else app.applySnapshot(state('river'));
+    app.openConnectionSettings('portal');
+    const next = { ...app.snapshot!, settings: { ...app.snapshot!.settings, permissionMode: action === 'save' ? 'supervised' : 'full-access' } } as Snapshot;
+    app.applySnapshot(next);
+    expect(app.form?.permissionMode).toBe(next.settings.permissionMode);
+    expect(app.hasConnectionDraft).toBe(false);
     app.closeSettings();
   });
   it("invalidates closed forms and clears the connection secret", async () => {

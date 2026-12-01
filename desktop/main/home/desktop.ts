@@ -7,11 +7,11 @@ import { HomeClient } from './client';
 import { HomeFiles } from './files';
 import { registerHomeIpc } from './ipc';
 import { HomeService } from './service';
-import { HomeWebTools } from './web-tools';
 import { HomeViewer } from './viewer';
 import { HomeConnectors } from './connectors';
 import type { ConnectorNetwork } from './network';
 import type { HomeViewerLog } from './transport';
+import { HomeWebTools } from './web-tools';
 export async function createDesktopHome(options: {
   directory: string; assets: string; secretStorage: SecretStorage; store: SettingsStore;
   window(): BrowserWindow | null; handle: RegisterHandler; network: ConnectorNetwork;
@@ -19,11 +19,13 @@ export async function createDesktopHome(options: {
 }) {
   const { directory, secretStorage, store, window: getWindow, handle } = options;
   const homeClient = new HomeClient(directory, secretStorage, url => shell.openExternal(url));
+  const webTools = new HomeWebTools(directory, homeClient, () => store.connection);
   const homeViewer = new HomeViewer(getWindow, viewer => home?.update({ viewer }), options.assets, options.log);
   const home = new HomeService(homeClient, homeViewer, () => store.connection, state => {
     const window = getWindow();
     if (window && !window.isDestroyed()) window.webContents.send('beings:home-state', state);
-  }, new HomeWebTools(homeClient, directory, () => store.connection));
+  }, () => webTools.close());
+  home.contextChanged();
   try { await homeClient.load(); home.update(); }
   catch { home.update({ error: '无法读取 Home 登录信息，请重新连接。' }); }
   const homeFiles = new HomeFiles(homeClient, home, {
@@ -40,5 +42,5 @@ export async function createDesktopHome(options: {
   options.network.resource = request => resources.handle(request);
   handle('beings:home-connector-context', () => resources.context());
   registerHomeIpc(handle, home, homeViewer, homeFiles, connectors, options.network);
-  return { home, connectors };
+  return { home, connectors, webTools };
 }

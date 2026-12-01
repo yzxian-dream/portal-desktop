@@ -32,13 +32,11 @@ export class ClientCommandServer {
         for await (const chunk of request) {
           const bytes = Buffer.from(chunk);
           chunks.push(bytes); size += bytes.length;
-          if (size > 1024 * 1024) { reply(413, { error: 'Request too large' }); return; }
+          if (size > 65536) { reply(413, { error: 'Request too large' }); return; }
         }
         const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        const webTool = ['home-web-tools', 'web_search', 'web_read'].includes(data?.verb);
-        if (!webTool && size > 65536) { reply(413, { error: 'Request too large' }); return; }
         if (!data || typeof data.verb !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(data.verb) ||
-            typeof data.args !== 'string' || (!webTool && data.args.length > (data.verb === 'work' ? 32000 : ['plugins', 'security-approve'].includes(data.verb) ? 16000 : 1024)) ||
+            typeof data.args !== 'string' || data.args.length > (['work', 'home-web'].includes(data.verb) ? 32000 : ['plugins', 'security-approve'].includes(data.verb) ? 16000 : 1024) ||
             (data.sceneId != null && (typeof data.sceneId !== 'string' || data.sceneId.length > 256))) {
           reply(400, { error: 'Invalid client command' }); return;
         }
@@ -46,6 +44,7 @@ export class ClientCommandServer {
         if (!endpoint || data.endpoint !== endpoint) { reply(409, { error: 'Being connection changed' }); return; }
         let timer: ReturnType<typeof setTimeout> | undefined;
         const waitsForUser = data.verb === 'security-approve' || (data.verb === 'work' && /^add-project(?:\s|$)/.test(data.args));
+        const timeout = waitsForUser ? TOOL_APPROVAL_TIMEOUT_MS + 5000 : data.verb === 'home-web' ? 45_000 : 8000;
         const controller = new AbortController();
         this.pending.add(controller);
         const abort = () => controller.abort();
@@ -54,15 +53,10 @@ export class ClientCommandServer {
           const text = await Promise.race([
             this.execute(data, controller.signal),
             // Return the dialog's expiry before the upstream 120s tool deadline.
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(() => {
-                controller.abort();
-                reject(new Error(waitsForUser ? '客户端弹窗等待超时，操作未执行；请重新发起操作' : 'Client command timed out'));
-              }, waitsForUser ? TOOL_APPROVAL_TIMEOUT_MS + 5000 : webTool ? 45_000 : 8000);
-            }),
+            new Promise<never>((_, reject) => { timer = setTimeout(() => { controller.abort(); reject(new Error(waitsForUser ? '客户端弹窗等待超时，操作未执行；请重新发起操作' : 'Client command timed out')); }, timeout); }),
           ]);
           if (this.currentEndpoint() !== endpoint) { reply(409, { error: 'Being connection changed' }); return; }
-          if (typeof text !== 'string' || text.length > (webTool ? 16_000_000 : 256_000)) throw new Error('Client response too large');
+          if (typeof text !== 'string' || text.length > (data.verb === 'home-web' ? 16_000_000 : 256_000)) throw new Error('Client response too large');
           reply(200, { text });
         } finally { clearTimeout(timer); controller.abort(); this.pending.delete(controller); response.off('close', abort); }
       } catch (error) { reply(200, { error: error instanceof Error ? error.message : 'Client command failed' }); }

@@ -5,6 +5,7 @@ import { CodexAdapter } from '../agent-bridge/codex';
 import { DeepSeekAdapter } from '../agent-bridge/deepseek';
 import { app, dialog, net, protocol, shell } from 'electron';
 import path from 'node:path';
+import { realpath } from 'node:fs/promises';
 import type { PluginEventTopic } from '../../../plugins/sdk';
 import { createDesktopChat } from '../chat/desktop';
 import { createDesktopCommands } from '../chat/desktop-commands';
@@ -58,6 +59,7 @@ export function createDesktopApplication(options: DesktopOptions) {
   const { userData, shellURL } = options;
   const connectorNetwork = new ConnectorNetwork(shellURL);
   let closePluginSessions = () => { };
+  let denyPendingApproval = () => { };
   let home: HomeService | undefined;
   let portal: PortalSupervisor;
   let proxy: ChatProxy;
@@ -93,6 +95,7 @@ export function createDesktopApplication(options: DesktopOptions) {
     clientName: options.clientName, shellURL, errorLog, exclusive,
     canCleanup: () => Boolean(portal), cleanup: cleanupForQuit, resumeAfterFailedShutdown,
     cancelPairing: () => cancelTownPairing?.(), closePluginSessions: () => closePluginSessions(),
+    onWindowClose: () => denyPendingApproval(),
     recoverPlugins: () => dshPlugins?.disableAll(), matchesPlugin: pathname => Boolean(dshPlugins?.matches(pathname)),
     finishServices: () => {
       stopBackgroundPoll(); clearInterval(updatePoll); stopResourceMonitor();
@@ -188,6 +191,15 @@ export function createDesktopApplication(options: DesktopOptions) {
       });
     }
     const workNetwork = new WorkNetwork(shellURL, () => ({ directory: portal.state.runtimePath || directory, pid: portal.state.pid, endpoint: store.connection?.endpoint || '' }), (url, init) => net.fetch(url as string, init), path.join(directory, 'work-projects'));
+    proxy.onWorkSplit = (endpoint, sceneId, split) => workNetwork.saveSplit(endpoint, sceneId, split);
+    workNetwork.onChanged = endpoint => {
+      if (endpoint === store.connection?.endpoint) lifecycle.window?.webContents.send('beings:work-changed', endpoint);
+    };
+    workNetwork.onBlockersChanged = (endpoint, newRequest) => {
+      if (endpoint !== store.connection?.endpoint) return;
+      if (newRequest) showWindow();
+      lifecycle.window?.webContents.send('beings:work-blockers-changed');
+    };
     const adapters = [new CodexAdapter(), new DeepSeekAdapter()];
     const agentBridge = new AgentBridge(adapters, path.join(directory, 'work-agent-connections.json'));
     await agentBridge.loadSettings().catch(error => errorLog.report('work-agent-connections', error));
@@ -199,18 +211,31 @@ export function createDesktopApplication(options: DesktopOptions) {
     workNetwork.bridge = agentBridge;
     app.once('will-quit', () => agentBridge.close());
     workNetwork.sceneIds = () => chatSessions?.list(store.connection?.endpoint).map(scene => scene.scene_id) || [];
-    workNetwork.chooseProject = async suggestedDirectory => {
+    registerLocalProtocol(assets, proxy, plugins, attachmentDownloads, localFiles, dshPlugins, connectorNetwork, subagentNetwork, shellURL, workNetwork, town);
+    configureLocalSession(shellURL, () => notifications.state.supported && notifications.state.preferences.enabled);
+    let homeWeb: Parameters<typeof createDesktopCommands>[0]['homeWeb'] = async () => JSON.stringify({ scope: '', tools: [] });
+    const commands = await createDesktopCommands({
+      workContext: (id, signal, sceneId) => workNetwork.context(id, signal, sceneId),
+      homeWeb: (args, signal) => homeWeb(args, signal),
+      directory, store, plugins, chatSessions, errorLog, shellURL, window: () => lifecycle.window,
+    });
+    const { approvalDialogs } = commands;
+    workNetwork.chooseProject = async (suggestedDirectory, signal) => {
+      showWindow();
+      const proposed = suggestedDirectory && await realpath(suggestedDirectory).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+        return undefined;
+      });
+      if (proposed) {
+        const allowed = await approvalDialogs.request({ title: '登记 Work 项目', message: '允许 Being 将这个目录登记为 Work 项目？',
+          detail: proposed + '\n\n登记后，项目中的任务可以使用这个目录。', focusDialog: true, signal });
+        return allowed ? proposed : null;
+      }
       const result = await dialog.showOpenDialog(lifecycle.window!, { title: 'Being 请求添加 Work 项目', message: '选择任务将要使用的项目目录。', defaultPath: suggestedDirectory, properties: ['openDirectory', 'createDirectory'] });
       return result.canceled ? null : result.filePaths[0];
     };
-    registerLocalProtocol(assets, proxy, plugins, attachmentDownloads, localFiles, dshPlugins, connectorNetwork, subagentNetwork, shellURL, workNetwork, town);
-    configureLocalSession(shellURL, () => notifications.state.supported && notifications.state.preferences.enabled);
-    const commands = await createDesktopCommands({
-      workContext: (id, signal, sceneId) => workNetwork.context(id, signal, sceneId),
-      directory, store, plugins, chatSessions, errorLog, shellURL,
-      window: () => lifecycle.window, webTools: () => home?.webTools,
-    });
-    const { approvalDialogs } = commands;
+    denyPendingApproval = () => approvalDialogs.denyForWindowClose();
+    for (const adapter of adapters) adapter.confirmApproval = commands.confirmExecutor;
     startupNotice = commands.startupNotice || startupNotice;
     const portalController = await createPortalController({
       directory, binary, store, portal, background,
@@ -226,8 +251,9 @@ export function createDesktopApplication(options: DesktopOptions) {
     const desktopHome = await createDesktopHome({ directory, assets, secretStorage, store, window: () => lifecycle.window, handle, network: connectorNetwork,
       log: (event, fields) => errorLog.info('home-viewer', JSON.stringify({ event, ...fields })) });
     home = desktopHome.home;
+    homeWeb = (args, signal) => desktopHome.webTools.execute(args, signal);
     registerShellIpc({
-      handle, exclusive, directory, store, localFiles, attachmentDownloads, approvalDialogs,
+      handle, exclusive, directory, store, localFiles, attachmentDownloads, approvalDialogs, errorLog,
       window: () => lifecycle.window, browser: () => lifecycle.browser
     });
     desktopNotifications.registerIpc(handle, exclusive);
@@ -246,7 +272,7 @@ export function createDesktopApplication(options: DesktopOptions) {
     registerPortalIpc({
       handle, exclusive, controller: portalController, snapshot,
       network: subagentNetwork, isQuitting: () => lifecycle.quitting,
-      beforeSave: () => { cancelTownPairing?.(); approvalDialogs.cancel(); },
+      beforeSave: () => { cancelTownPairing?.(); approvalDialogs.cancel('settings-change'); },
       afterSave: async () => {
         closePluginSessions(); proxy.abortAll();
         await dshPlugins?.whenReady();

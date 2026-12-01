@@ -1,179 +1,187 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { once } from 'node:events';
+import { expect, it, vi } from 'vitest';
 import { WebSocketServer } from 'ws';
+import { ClientCommandServer } from '../desktop/main/chat/client-server';
 import { parseConnection } from '../desktop/main/chat/connection';
-import type { HomeClient } from '../desktop/main/home/client';
+import { HomeClient } from '../desktop/main/home/client';
+import { HomeService } from '../desktop/main/home/service';
 import { HomeWebTools } from '../desktop/main/home/web-tools';
-import { HomeError } from '../desktop/main/home/protocol';
 
-const transport = vi.hoisted(() => ({ fixture: '', connects: vi.fn() }));
+const fixture = vi.hoisted(() => ({ socket: '', url: '' }));
 vi.mock('ws', async importOriginal => {
-  const mod = await importOriginal<typeof import('ws')>();
-  return {
-    ...mod,
-    default: class extends mod.default {
-      constructor(url: URL, options: import('ws').ClientOptions) {
-        transport.connects(url.href);
-        super(transport.fixture, options);
-      }
-    },
-  };
-});
-
-const connection = parseConnection('https://loom.example/test-being/?token=fixture');
-const search = { name: 'web_search', description: 'Search public pages', inputSchema: { type: 'object' } };
-const read = { name: 'web_read', description: 'Read public URLs', inputSchema: { type: 'object' } };
-const calls: { type: string; hello?: Record<string, unknown>; call?: unknown; rpc_id?: string }[] = [];
-let server: WebSocketServer | undefined;
-let service: HomeWebTools | undefined;
-let root: string | undefined;
-
-async function fixture(options: { wrongBinding?: boolean; disconnectOnCall?: boolean } = {}) {
-  root = await mkdtemp(path.join(os.tmpdir(), 'home-web-tools-'));
-  const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
-  server = peer;
-  await new Promise<void>(resolve => peer.once('listening', resolve));
-  const address = peer.address();
-  if (typeof address === 'string' || address === null) throw Error('fixture failed');
-  transport.fixture = `ws://127.0.0.1:${address.port}`;
-  const upgrade = vi.fn();
-  peer.on('connection', (socket, req) => {
-    upgrade(req.headers);
-    socket.on('message', bytes => {
-      const message = JSON.parse(bytes.toString());
-      calls.push(message);
-      const send = (data: object) => socket.send(JSON.stringify(data));
-      if (message.type === 'hello') {
-        send({ type: 'welcome', context: message.hello });
-        send({ type: 'ping', nonce: 'fixture-nonce' });
-      }
-      if (message.type === 'catalog') send({
-        type: 'native_result', request_id: message.request_id,
-        result: { result: 'catalog', page: { tools: [search, read, { ...read, name: 'unrelated_tool' }] } },
-      });
-      if (message.type === 'call') {
-        if (options.disconnectOnCall) { socket.terminate(); return; }
-        const text = message.call.call.name === 'web_read' ? 'fixture page text' : 'fixture search result';
-        send({ type: 'native_result', request_id: message.request_id,
-          result: { result: 'tool_result', value: { content: [{ type: 'text', text }] } } });
-      }
-    });
-  });
-  const client = {
-    authenticated: true, sessionVersion: 1,
-    withNativeAuthorization: (run: (access: string) => unknown) => run('fixture-home-oauth'),
-    request: vi.fn(async (route: string) => {
-      if (route === '/v1/me') return { user: { id: 'owner' }, being: { id: 'profile' } };
-      if (route === '/v1/me/heart') return {
-        configured: true, origin: 'https://loom.example',
-        heart_being_id: options.wrongBinding ? 'different-being' : connection.being,
-      };
-      if (route === '/v1/me/kit-hosts/registrations') return { target_id: 'target', generation: 3 };
-      throw Error('unexpected route');
-    }),
-  };
-  const web = new HomeWebTools(client as unknown as HomeClient, root, () => connection);
-  service = web;
-  return { web, client, upgrade };
-}
-
-afterEach(async () => {
-  service?.close();
-  if (server) {
-    for (const socket of server.clients) socket.terminate();
-    await new Promise<void>((resolve, reject) => server!.close(e => e ? reject(e) : resolve()));
-  }
-  if (root) await rm(root, { recursive: true, force: true });
-  service = undefined;
-  server = undefined;
-  root = undefined;
-  calls.length = 0;
-  transport.connects.mockClear();
-});
-
-describe('Portal Home web tools', () => {
-  it('uses Loom once for discovery and both calls without a Home login, and renews at expiry', async () => {
-    let now = 100_000;
-    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
-    const raw = vi.fn(async (route: string, _init: RequestInit) => {
-      if (route.endsWith('/exchange')) return { token: 'fixture-short-grant', expires_in: 600 };
-      if (route.endsWith('/catalog')) return [search, read, { ...read, name: 'feishu' }];
-      return { content: [] };
-    });
-    service = new HomeWebTools({ authenticated: false, sessionVersion: 1, raw } as unknown as HomeClient,
-      '', () => connection);
-    const signal = new AbortController().signal;
-    try {
-      expect(JSON.parse(await service.execute('home-web-tools', '{}', signal))).toEqual([search, read]);
-      await service.execute('web_search', '{"query":"Rust"}', signal);
-      await service.execute('web_read', '{"urls":["https://example.org"]}', signal);
-      expect(raw.mock.calls[0][1]).toMatchObject({
-        headers: { Authorization: 'Bearer fixture' },
-        body: JSON.stringify({ heart_origin: 'https://loom.example', being_id: 'test-being' }),
-      });
-      expect(raw.mock.calls.slice(1).map(([, init]) => (init.headers as Record<string, string>).Authorization))
-        .toEqual(Array(3).fill('Bearer fixture-short-grant'));
-      expect(raw.mock.calls.map(([route]) => route.split('/').at(-1))).toEqual(['exchange', 'catalog', 'call', 'call']);
-      now += 600_000;
-      await service.execute('home-web-tools', '{}', signal);
-      expect(raw.mock.calls.filter(([route]) => route.endsWith('/exchange'))).toHaveLength(2);
-    } finally {
-      clock.mockRestore();
+  const actual = await importOriginal<typeof import('ws')>();
+  return { ...actual, default: class extends actual.default {
+    constructor(url: URL, options: import('ws').ClientOptions) {
+      fixture.url = url.href;
+      super(fixture.socket, options);
     }
-  });
+  } };
+});
 
-  it('does not replay a denied call and exchanges again after the Being changes', async () => {
-    const raw = vi.fn(async (route: string, _init: RequestInit) => {
-      if (route.endsWith('/exchange')) return { token: 'fixture-short-grant', expires_in: 600 };
-      if (route.endsWith('/catalog')) return [search, read];
-      throw new HomeError(403, 'access_denied');
+it('discovers Home schemas and calls them over the authenticated native channel', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'home-web-tools-'));
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  const frames: Record<string, unknown>[] = [];
+  const registrations: Record<string, unknown>[] = [];
+  const search = { name: 'web_search', description: 'Search', inputSchema: { type: 'object', required: ['query'] } };
+  const read = { name: 'web_read', description: 'Read', inputSchema: { type: 'object', required: ['urls'] } };
+  const searchResult = { content: [{ type: 'text', text: 'Rust documentation https://doc.rust-lang.org/' }] };
+  const readResult = { content: [{ type: 'text', text: 'The Rust Book introduces systems programming with Rust.' }] };
+  const readError = { isError: true, content: [{ type: 'text', text: 'upstream read failure' }] };
+  let connection = parseConnection('https://heart.example/canopy/?token=fixture');
+  let opened = 0;
+  let failHandshake = false;
+  let disconnectOnCall = false;
+  const socketHeaders: object[] = [];
+  server.on('connection', (socket, request) => {
+    socketHeaders.push(request.headers);
+    const scope = `channel-${++opened}`;
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      frames.push(frame);
+      const send = (value: object) => socket.send(JSON.stringify(value));
+      if (frame.type === 'hello') {
+        const { protocol: _, incarnation_id: __, ...identity } = frame.hello;
+        send({ type: 'welcome', context: { ...identity, channel_id: scope, ...(failHandshake ? { generation: 2 } : {}) } });
+        send({ type: 'ping', nonce: 'fixture-nonce' });
+      } else if (frame.type === 'catalog') {
+        const page = frame.cursor ? { tools: [read] } : { tools: [search, { ...read, name: 'unrelated' }], nextCursor: 'page-2' };
+        send({ type: 'native_result', request_id: frame.request_id, result: { result: 'catalog', page } });
+      } else if (frame.type === 'call') {
+        if (disconnectOnCall) { socket.terminate(); return; }
+        const value = frame.call.call.name === 'web_search' ? searchResult
+          : frame.call.call.arguments.urls[0] === 'https://doc.rust-lang.org/book/' ? readResult : readError;
+        send({ type: 'native_result', request_id: frame.request_id, result: { result: 'tool_result', value } });
+      }
     });
-    let active = connection;
-    service = new HomeWebTools({ authenticated: false, sessionVersion: 1, raw } as unknown as HomeClient,
-      '', () => active);
-    const signal = new AbortController().signal;
-    await expect(service.execute('web_search', '{"query":"Rust"}', signal)).rejects.toThrow();
-    expect(raw.mock.calls.filter(([route]) => route.endsWith('/call'))).toHaveLength(1);
-    active = parseConnection('https://loom.example/another-being/?token=other-fixture');
-    await service.execute('home-web-tools', '{}', signal);
-    expect(raw.mock.calls[2][1].headers).toMatchObject({ Authorization: 'Bearer other-fixture' });
   });
+  const store = { isEncryptionAvailable: () => true, encryptString: (s: string) => Buffer.from(s), decryptString: (b: Buffer) => b.toString() };
+  const fetcher = vi.fn<typeof fetch>(async (url, init) => {
+    const target = new URL(String(url));
+    const headers = new Headers(init?.headers);
+    expect(target.origin).toBe('https://home.beings.town');
+    expect(headers.has('Origin') || headers.has('Cookie')).toBe(false);
+    if (target.pathname === '/native/oauth/revoke') return new Response(null, { status: 204 });
+    expect(headers.get('Authorization')).toBe('Bearer home-token');
+    if (target.pathname === '/v1/me') return Response.json({ user: { id: 'owner' }, being: { id: 'profile' } });
+    if (target.pathname === '/v1/me/heart') return Response.json({ configured: true, heart_being_id: 'canopy', origin: 'https://heart.example' });
+    if (target.pathname === '/v1/me/kit-hosts/registrations') {
+      expect(init?.method).toBe('POST');
+      registrations.push(JSON.parse(String(init?.body)));
+      return Response.json({ target_id: 'native-fixture', generation: 1 });
+    }
+    throw new Error(`Unexpected Home route ${target.pathname}`);
+  });
+  const client = new HomeClient(directory, store, async () => {}, fetcher);
+  let loomConnected = false;
+  const web = new HomeWebTools(directory, client, () => loomConnected ? connection : null);
+  const home = new HomeService(client, { open() {}, close() {} }, () => connection, () => {}, () => web.close());
+  home.contextChanged();
+  const key = path.join(directory, 'client.json');
+  const commands = new ClientCommandServer(key, () => connection.endpoint, (request, signal) => web.execute(request.args, signal));
+  try {
+    await once(server, 'listening');
+    fixture.socket = `ws://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`;
+    await commands.start();
+    const { port, token } = JSON.parse(await readFile(key, 'utf8'));
+    const command = (args: object) => fetch(`http://127.0.0.1:${port}/command`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ endpoint: connection.endpoint, verb: 'home-web', args: JSON.stringify({ ...args, sessionId: 'sub_fixture' }) }),
+    }).then(response => response.json());
+    const catalog = async () => JSON.parse((await command({ type: 'catalog' })).text);
+    const call = (scope: string, name: string, args: object) => command({ type: 'call', name, scope, arguments: args });
+    expect(await catalog()).toEqual({ scope: '', tools: [] });
+    expect(fetcher).not.toHaveBeenCalled();
+    const tokens = { access: 'home-token', refresh: 'refresh-token', expires: Date.now() + 3600_000, subject: 'owner' };
+    await writeFile(path.join(directory, 'home-session.json'), JSON.stringify({ credential: Buffer.from(JSON.stringify({ version: 1, tokens })).toString('base64') }));
+    await client.load();
+    loomConnected = true;
 
-  it('discovers and invokes only the intended tools over native Home', async () => {
-    const { web, upgrade } = await fixture();
-    const signal = new AbortController().signal;
-    expect(JSON.parse(await web.execute('home-web-tools', '{}', signal))).toEqual([search, read]);
-    expect(await web.execute('web_search', '{"query":"Rust"}', signal)).toContain('fixture search result');
-    expect(await web.execute('web_read', '{"urls":["https://example.org"]}', signal)).toContain('fixture page text');
-    expect(transport.connects).toHaveBeenCalledExactlyOnceWith('wss://home.beings.town/v1/me/kit-hosts/channel');
-    expect(upgrade).toHaveBeenCalledWith(expect.objectContaining({ authorization: 'Bearer fixture-home-oauth' }));
-    expect(upgrade.mock.calls[0][0].origin).toBeUndefined();
-    expect(calls[0].hello).toMatchObject({
-      protocol: 'kit-home-host-v1', owner_id: 'owner', profile_id: 'profile',
-      heart_slug: 'test-being', target_id: 'target', generation: 3,
-    });
-    expect(calls.some(call => call.type === 'pong')).toBe(true);
-    const sent = calls.filter(call => call.type === 'call');
-    expect(sent.map(call => call.call)).toEqual([
-      { entry: 'alias', call: { name: 'web_search', arguments: { query: 'Rust' } } },
-      { entry: 'alias', call: { name: 'web_read', arguments: { urls: ['https://example.org'] } } },
-    ]);
-    expect(sent[0].rpc_id).not.toBe(sent[1].rpc_id);
-  });
+    expect(await catalog()).toEqual({ scope: 'channel-1', tools: [search, read] });
+    expect(fixture.url).toBe('wss://home.beings.town/v1/me/kit-hosts/channel');
+    expect(socketHeaders[0]).toMatchObject({ authorization: 'Bearer home-token' });
+    expect(socketHeaders[0]).not.toHaveProperty('origin');
+    expect(socketHeaders[0]).not.toHaveProperty('cookie');
+    expect(registrations[0]).toMatchObject({ request_id: expect.any(String), device_id: expect.any(String),
+      incarnation_id: expect.any(String), capabilities: { runtime: 'local', preserve_tool_errors: true, result_types: ['text'] } });
+    const heartId = createHash('sha256').update('{"being_id":"canopy","domain":"home-kit-heart-v1","origin":"https://heart.example"}').digest('hex');
+    expect(frames[0]).toEqual({ type: 'hello', hello: { protocol: 'kit-home-host-v1', owner_id: 'owner', profile_id: 'profile',
+      heart_origin: 'https://heart.example', heart_slug: 'canopy', heart_id: `heart_${heartId}`,
+      target_id: 'native-fixture', generation: 1, incarnation_id: registrations[0].incarnation_id } });
+    expect(frames).toContainEqual({ type: 'pong', nonce: 'fixture-nonce' });
 
-  it('rejects a different Being before registering a device', async () => {
-    const { web, client } = await fixture({ wrongBinding: true });
-    await expect(web.execute('home-web-tools', '{}', new AbortController().signal)).rejects.toThrow('关联当前 Being');
-    expect(client.request).toHaveBeenCalledTimes(2);
-    expect(transport.connects).not.toHaveBeenCalled();
-  });
+    const searchArgs = { query: 'Rust 官方文档', limit: 2 };
+    const readArgs = { urls: ['https://doc.rust-lang.org/book/'] };
+    expect(await call('channel-1', search.name, searchArgs)).toEqual({ text: JSON.stringify(searchResult) });
+    expect(await call('channel-1', read.name, readArgs)).toEqual({ text: JSON.stringify(readResult) });
+    expect(frames.filter(frame => frame.type === 'call')).toEqual([[search.name, searchArgs], [read.name, readArgs]].map(([name, arguments_]) => ({
+      type: 'call', session_id: 'sub_fixture', request_id: expect.any(String), rpc_id: expect.any(String),
+      call: { entry: 'alias', call: { name, arguments: arguments_ } },
+    })));
+    expect(await call('channel-1', read.name, { urls: ['https://read-failure.example/'] })).toEqual({ text: JSON.stringify(readError) });
+    expect(await call('channel-1', 'unrelated', {})).toHaveProperty('error');
 
-  it('does not replay a paid call after losing the connection', async () => {
-    const { web } = await fixture({ disconnectOnCall: true });
-    await expect(web.execute('web_search', '{"query":"Rust"}', new AbortController().signal)).rejects.toThrow('结果未知');
-    expect(calls.filter(call => call.type === 'call')).toHaveLength(1);
-    expect(transport.connects).toHaveBeenCalledTimes(1);
+    disconnectOnCall = true;
+    expect(await call('channel-1', search.name, searchArgs)).toHaveProperty('error');
+    expect(await call('channel-1', search.name, searchArgs)).toHaveProperty('error');
+    expect(frames.filter(frame => frame.type === 'call')).toHaveLength(4);
+    expect(opened).toBe(1);
+
+    failHandshake = true;
+    expect(await command({ type: 'catalog' })).toHaveProperty('error');
+    failHandshake = false;
+    expect(await catalog()).toEqual({ scope: 'channel-3', tools: [search, read] });
+    expect(registrations[2]).toMatchObject({ device_id: registrations[0].device_id, incarnation_id: registrations[0].incarnation_id });
+    const closing = once([...server.clients][0], 'close');
+    connection = parseConnection('https://heart.example/other/?token=fixture');
+    home.contextChanged();
+    await closing;
+    expect(await command({ type: 'catalog' })).toHaveProperty('error');
+    expect(opened).toBe(3);
+    await home.action('logout');
+    loomConnected = false;
+    expect(await catalog()).toEqual({ scope: '', tools: [] });
+  } finally {
+    home.dispose();
+    await commands.close();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('exchanges the active Loom credential for both web tools without a Home login', async () => {
+  const connection = parseConnection('https://heart.example/canopy/?token=fixture');
+  const search = { name: 'web_search', description: 'Search', inputSchema: { type: 'object' } };
+  const read = { name: 'web_read', description: 'Read', inputSchema: { type: 'object' } };
+  const routes: string[] = [];
+  const raw = vi.fn(async (route: string, init: RequestInit) => {
+    routes.push(route);
+    const auth = new Headers(init.headers).get('Authorization');
+    if (route.endsWith('/exchange')) {
+      expect(auth).toBe('Bearer fixture');
+      expect(JSON.parse(String(init.body))).toEqual({ heart_origin: 'https://heart.example', being_id: 'canopy' });
+      return { token: 'web-fixture', expires_in: 600 };
+    }
+    expect(auth).toBe('Bearer web-fixture');
+    if (route.endsWith('/catalog')) return [search, read];
+    const call = JSON.parse(String(init.body));
+    expect(call.request_id).toEqual(expect.any(String));
+    return { tool: call.name, arguments: call.arguments };
   });
+  const client = { raw, authenticated: false, authenticating: false, sessionVersion: 0 } as unknown as HomeClient;
+  const web = new HomeWebTools('', client, () => connection);
+  const execute = (command: object) => web.execute(JSON.stringify({ ...command, sessionId: 'sub_fixture' }), new AbortController().signal);
+  try {
+    const { scope, tools } = JSON.parse(await execute({ type: 'catalog' }));
+    expect(tools).toEqual([search, read]);
+    for (const [name, args] of [['web_search', { query: 'example' }], ['web_read', { urls: ['https://example.com'] }]] as const) {
+      expect(JSON.parse(await execute({ type: 'call', scope, name, arguments: args }))).toEqual({ tool: name, arguments: args });
+    }
+    await expect(execute({ type: 'call', scope: 'different-scope', name: 'web_search', arguments: {} })).rejects.toThrow('会话已失效');
+    expect(routes).toEqual(['/v1/subagent/web-tools/exchange', '/v1/subagent/web-tools/catalog', '/v1/subagent/web-tools/call', '/v1/subagent/web-tools/call']);
+  } finally { web.close(); }
 });
