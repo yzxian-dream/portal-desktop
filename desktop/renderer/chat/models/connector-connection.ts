@@ -16,8 +16,9 @@ export function connectorConnectionLink(text: string): string | undefined {
   if (!text.includes(HOME_ORIGIN) || !text.includes(linkPrefix)) return;
   const candidates = new Set<string>();
   marked.walkTokens(marked.lexer(text), token => {
-    if (token.type !== 'link' || !token.href.startsWith(HOME_ORIGIN + '/')) return;
-    const url = new URL(token.href);
+    const href = token.type === 'link' ? token.href : token.type === 'codespan' ? token.text.trim() : '';
+    if (!href.startsWith(HOME_ORIGIN + '/') || /[\s<>"'`]/.test(href)) return;
+    const url = new URL(href);
     if (url.origin !== HOME_ORIGIN || url.pathname.replace(/\/$/, '') !== HOME_PATH_PREFIX ||
       url.search || !url.hash.startsWith(linkPrefix)) return;
     const id = url.hash.slice(linkPrefix.length);

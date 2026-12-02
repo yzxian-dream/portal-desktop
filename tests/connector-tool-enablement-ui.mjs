@@ -45,10 +45,11 @@ const excelReply = `有 Excel，可以连接。\n\n[连接入口](${excelLink})`
 const excelLinkReply = [
   "Excel 还没连接。安装入口：",
   `- 生产：https://home.beings.town/#kit-connector/${foreignId}`,
-  `- 开发：${excelLink}`,
+  `- 开发：\`${excelLink}\``,
   `- [外部链接](https://dev.beings.town.example/being-home/#kit-connector/${foreignId})`,
   `- [应用安装详情](${excelLink}/${foreignId})`,
-  `- 示例命令：\`https://dev.beings.town/being-home/#kit-connector/${foreignId}\``,
+  `- 旧版本发布 ID：\`${foreignId}\``,
+  `- 示例命令：\`curl https://dev.beings.town/being-home/#kit-connector/${foreignId}\``,
 ].join("\n");
 const excel = { release_id: excelId, name: "Excel", availability: "listed", runtimes: ["shared"],
   requires_accounts: true, installation_ids: [], description: "", account_providers: ["excel"] };
@@ -306,7 +307,7 @@ try {
     ["authorize", authorization],
   ]);
   assert.deepEqual(errors, []);
-  console.log("PASS: reply with only Home links shows one validated DEV connection card live and after reload");
+  console.log("PASS: an inline-coded DEV Home link shows one validated connection card live and after reload");
 } finally {
   await client?.close();
 }
