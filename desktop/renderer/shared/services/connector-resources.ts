@@ -36,10 +36,10 @@ export const chatConnectorToolEnablement = {
 };
 
 export const chatConnectorConnection = {
-  read: (releaseId: string, signal: AbortSignal) => hostRequest<Pick<HomeConnectorCatalogItem, 'name' | 'description'> | undefined>(
-    { type: 'beings:connector-connection', operation: 'read', releaseId }, signal,
+  read: (releaseId: string, signal: AbortSignal, connectionId?: string) => hostRequest<Pick<HomeConnectorCatalogItem, 'name' | 'description'> | undefined>(
+    { type: 'beings:connector-connection', operation: 'read', releaseId, connectionId }, signal,
   ),
-  open: (releaseId: string) => hostRequest<boolean>(
-    { type: 'beings:connector-connection', operation: 'open', releaseId },
+  open: (releaseId: string, connectionId?: string) => hostRequest<boolean>(
+    { type: 'beings:connector-connection', operation: 'open', releaseId, connectionId },
   ),
 };

@@ -1,7 +1,7 @@
 import { ConnectorWorkspaceFile } from '../../shared/components/connector-workspace-file';
 import { ConnectorToolEnablement } from "./connector-tool-enablement";
 import { ConnectorConnection } from "./connector-connection";
-import { connectorConnectionActivity } from "../models/connector-connection";
+import { connectorConnectionActivity, connectorReauthorizationActivity } from "../models/connector-connection";
 import { toolEnablementActivity, toolEnablementKey, type ToolEnablementRequest } from "../models/connector-tool-enablement";
 import type { SceneTask } from '../../../shared/types';
 import StatusMark from '../../shared/components/react-bits/status-mark/StatusMark';
@@ -92,6 +92,10 @@ export function ChatActivity(props: Parameters<typeof ChatActivityTrace>[0]) {
   return <>
     {cards.map(card => <ConnectorToolEnablement key={card.kind === 'connector_tool_enablement_summary' ? card.activity_id : card.request_id} card={card} />)}
     {[...releases].map(id => id && <ConnectorConnection key={id} releaseId={id} />)}
+    {!props.superseded && [...new Map(props.run.entries.flatMap(entry => {
+      const card = connectorReauthorizationActivity(entry);
+      return card ? [[card.connectionId, card] as const] : [];
+    })).values()].map(card => <ConnectorConnection key={card.connectionId} {...card} />)}
     <ChatActivityTrace {...props} />
   </>;
 }

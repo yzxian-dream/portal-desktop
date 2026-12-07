@@ -605,8 +605,10 @@ export class AppModel extends Store {
   }
   openPluginSettings() { this.beginSettingsRoute("plugins"); }
   connectorConnectionRequest?: HomeConnectorCatalogItem;
-  openAppSettings(connector?: HomeConnectorCatalogItem) {
+  connectorReauthorizationAccount?: string;
+  openAppSettings(connector?: HomeConnectorCatalogItem, reauthorizeAccount?: string) {
     this.connectorConnectionRequest = connector;
+    this.connectorReauthorizationAccount = reauthorizeAccount;
     this.beginSettingsRoute("apps");
   }
   openWorkAgentSettings() { this.beginSettingsRoute("work-agents"); }

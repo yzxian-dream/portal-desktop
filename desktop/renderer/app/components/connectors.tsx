@@ -401,7 +401,7 @@ export function ConnectorSettings({ model, onDetailChange }: { model: AppModel; 
     }
   };
 
-  const connect = async (kit: HomeConnectorCatalogItem, account?: HomeConnectorAccount, chosenMethod?: string, forceWeixinQR = false, fromChat = false) => {
+  const connect = async (kit: HomeConnectorCatalogItem, account?: HomeConnectorAccount, chosenMethod?: string, forceWeixinQR = false, fromChat = false, reauthorizeId?: string) => {
     if (!api) return;
     const preparedQR = !account && page.current?.release_id === kit.release_id && preview && isWeixinPreview(preview) ? preview : undefined;
     if (page.current?.release_id === kit.release_id && (detail?.pairing === 'weixin_qr' || preparedQR || forceWeixinQR)) {
@@ -422,7 +422,13 @@ export function ConnectorSettings({ model, onDetailChange }: { model: AppModel; 
       }
       const nextDetail = fromChat ? await refreshDetail(kit.release_id) : await api.detail(kit.release_id);
       if (!nextDetail || request !== navigation.current) return;
-      if (fromChat && nextDetail.accounts.some(account => account.installation_ids.length)) return;
+      if (reauthorizeId) {
+        account = nextDetail.accounts.find(item => item.id === reauthorizeId &&
+          item.auth_type === 'oauth2' && item.installation_ids.length > 0 &&
+          ['active', 'reauth_required'].includes(item.status));
+        if (!account || !kit.account_providers.includes('feishu')) throw new Error('原飞书账号已不可重新授权。');
+        chooseAccount(account);
+      } else if (fromChat && nextDetail.accounts.some(account => account.installation_ids.length)) return;
       setDetail(nextDetail);
       if (account) {
         const selectedAccountId = account.id;
@@ -453,7 +459,7 @@ export function ConnectorSettings({ model, onDetailChange }: { model: AppModel; 
         pending.current.delete(current.id);
         localStorage.removeItem(pendingKey(current.id));
       }
-      const reuseAccount = account?.usable && !account.installation_ids.length;
+      const reuseAccount = reauthorizeId || (account?.usable && !account.installation_ids.length);
       const nextMethod = reuseAccount ? undefined : chosenMethod || nextDetail.methods.find(item => item.method === 'oauth2')?.method || nextDetail.methods.find(item => item.method === account?.auth_type)?.method || (nextDetail.methods.length === 1 ? nextDetail.methods[0].method : undefined);
       if (!reuseAccount && !nextMethod) { enter(kit); setDetail(nextDetail); setMethod(''); return; }
       // Reconnect starts fresh authorization; Home consolidates verified identities.
@@ -464,7 +470,8 @@ export function ConnectorSettings({ model, onDetailChange }: { model: AppModel; 
         await refreshDetail(kit.release_id);
         if (request !== navigation.current) return;
       }
-      const input = reuseAccount ? { connection_id: account!.id } : { method: nextMethod };
+      const input = reauthorizeId ? { connection_id: reauthorizeId, reauthorize: true }
+        : reuseAccount ? { connection_id: account!.id } : { method: nextMethod };
       const nextPreview = await api.preview(kit.release_id, input);
       if (request !== navigation.current) return;
       if (nextMethod === 'custom_credential' && isWeixinPreview(nextPreview)) {
@@ -485,8 +492,10 @@ export function ConnectorSettings({ model, onDetailChange }: { model: AppModel; 
     let active = true;
     queueMicrotask(() => {
       if (!active || model.connectorConnectionRequest !== requestedConnector) return;
+      const reauthorizeId = model.connectorReauthorizationAccount;
       model.connectorConnectionRequest = undefined;
-      void connect(requestedConnector, undefined, undefined, false, true);
+      model.connectorReauthorizationAccount = undefined;
+      void connect(requestedConnector, undefined, undefined, false, true, reauthorizeId);
     });
     return () => { active = false; };
   }, [api, model, requestedConnector]);

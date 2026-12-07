@@ -47,6 +47,45 @@ export function connectorConnectionActivity(entry: ActivityEntry): string | unde
   if (match?.[1] === currentPlace) return match[2].toLowerCase();
 }
 
+export function connectorReauthorizationActivity(entry: ActivityEntry) {
+  if (entry.type !== 'tool' || !entry.done) return;
+  const result = (entry.resultDetail || entry.result || '').trimStart();
+  const envelope = /^\[(being-home(?:-dev)?)\]\s+/.exec(result);
+  if (envelope && envelope[1] !== currentPlace) return;
+  let input: { place?: string; body?: string };
+  try { input = JSON.parse(entry.inputDetail || '{}') || {}; }
+  catch { return; }
+  if (input.place && input.place !== currentPlace) return;
+  let body = result.slice(envelope?.[0].length || 0);
+  if (entry.name === 'act') {
+    const status = /^\[act [^\]\r\n]+\]\s+/.exec(body);
+    if (!envelope || !status || input.place !== currentPlace ||
+      typeof input.body !== 'string' || !/^kit_call_tool(?:\s|$)/.test(input.body.trim())) return;
+    body = body.slice(status[0].length);
+  } else if (entry.name !== 'kit_call_tool') return;
+  const reference = /^\{\s*"_reauthorization_v1"\s*:\s*"([A-Za-z0-9_-]{50})"/.exec(body)?.[1];
+  if (!reference) return;
+  const packed = atob(reference.replace(/-/g, '+').replace(/_/g, '/'));
+  if (packed.charCodeAt(0) !== (HOME_DEV ? 1 : 0)) return;
+  const expiry = new DataView(Uint8Array.from(packed, ch => ch.charCodeAt(0)).buffer).getUint32(33);
+  if (expiry * 1000 <= Date.now()) return;
+  const uuidAt = (offset: number) => {
+    const hex = Array.from(packed.slice(offset, offset + 16), ch => ch.charCodeAt(0).toString(16).padStart(2, '0')).join('');
+    return hex.replace(/^(........)(....)(....)(....)(............)$/, '$1-$2-$3-$4-$5');
+  };
+  return { releaseId: uuidAt(1), connectionId: uuidAt(17) };
+}
+
+export function reauthorizableApp(detail: HomeAppDetail, requestedRelease: string, connectionId: string) {
+  if (detail.kind !== 'cloud_connector' || detail.app.release_id !== requestedRelease ||
+    detail.app.availability !== 'listed' || !detail.app.account_providers.includes('feishu') ||
+    !detail.connector.methods.some(method => method.method === 'oauth2')) return;
+  const account = detail.connector.accounts.find(item => item.id === connectionId);
+  if (!account || account.auth_type !== 'oauth2' || !account.installation_ids.length ||
+    !['active', 'reauth_required'].includes(account.status)) return;
+  return detail.app;
+}
+
 export function connectableApp(detail: HomeAppDetail, requestedRelease: string) {
   if (detail.kind !== 'cloud_connector' || detail.app.release_id !== requestedRelease ||
     detail.app.availability !== 'listed' || !detail.app.requires_accounts ||
