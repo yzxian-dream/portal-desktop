@@ -28,7 +28,12 @@ const chatBuild = await build({
   format: "iife",
   platform: "browser",
   jsx: "automatic",
-  define: { "process.env.NODE_ENV": '"production"', PORTAL_DESKTOP_HOME_DEV: JSON.stringify(useDevHome(process.argv.includes('--development'))) },
+  loader: { '.md': 'text' },
+  define: {
+    'process.env.NODE_ENV': '"production"',
+    PORTAL_DESKTOP_HOME_DEV: JSON.stringify(useDevHome(process.argv.includes('--development'))),
+    PORTAL_DESKTOP_CONNECTOR_SEED_URL: JSON.stringify(process.env.PORTAL_DESKTOP_CONNECTOR_SEED_URL || ''),
+  },
   minify: true,
   outfile: path.join(output, "chat.js"),
 });

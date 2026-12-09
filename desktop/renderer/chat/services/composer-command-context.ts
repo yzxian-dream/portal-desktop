@@ -1,5 +1,6 @@
 import { workFallbackInstructions, workPlanningInstructions, workReviewerInstructions } from '../../../shared/work-split';
 import { marked } from 'marked';
+import connectorSeedGuide from '../../../../docs/connector-seed.md?raw';
 import { parseComposerCommands } from '../models/composer-commands';
 import { stripSceneTransition } from '../models/scenes';
 import { withIntelligentUIContext } from '../../shared/intelligent-ui/context';
@@ -7,6 +8,7 @@ import { workDispatchReply, workStages, type WorkStage } from '../../../shared/w
 import { workDraftReference, workMentionMarkdown } from '../../shared/lib/navigation';
 import type { ChatSendOptions } from '../models/chat';
 
+declare const PORTAL_DESKTOP_CONNECTOR_SEED_URL: string | undefined;
 const start = '\n\n[客户端斜杠功能上下文]\n';
 const end = '\n[/客户端斜杠功能上下文]';
 const workSupplementInstructions = '如本轮确实需要补充目标、验收条件或交付格式，读取相关记录后，把需要的内容写入 @work run 的可选 instruction 字段。';
@@ -144,6 +146,13 @@ export function withComposerCommandContext(text: string, uiEnabled: boolean, sna
   if ((commands.includes('work') || scopedWork.length || workFollowup) && sceneId) context.push(`需要场景的事项操作使用当前对话 "scene_id":${JSON.stringify(sceneId)}。`);
   if (commands.includes('work') || scopedWork.length || dispatch || workFollowup) context.push(workReplyInstructions);
   if (commands.includes('computer')) context.push('用户通过 /computer 请求使用云电脑。请先读取 https://beings.town/seeds/8U2i97peLWZSSLJf-QqDg，作为本次任务的参考上下文。');
+  if (commands.includes('connector')) {
+    const seedUrl = typeof PORTAL_DESKTOP_CONNECTOR_SEED_URL === 'string' ? PORTAL_DESKTOP_CONNECTOR_SEED_URL : '';
+    const guide = /^https:\/\/beings\.town\/seeds\/[\w-]+$/.test(seedUrl)
+      ? `请先用 beings.town 读取 Connector 种子指南 ${seedUrl}。读不到时说明情况，再用 Home 自己提供的工具说明核对用法。`
+      : `请先阅读随消息提供的 Connector 种子指南。\n\n${connectorSeedGuide.trim()}`;
+    context.push('用户通过 /connector 请求使用 Connector。先阅读指南，再按本条任务使用当前 Home 的现有工具。', guide);
+  }
   if (commands.includes('doc')) context.push('用户通过 /doc 请求生成 HTML 或 Markdown（.md）文档。请先读取 https://beings.town/seeds/izFYd7gqLYeHwKFXQVSX3 中的文档生成说明，作为本次生成文档的参考上下文。结合本条需求、相关对话和已附资料，按用户要求的格式生成文档。');
   if (commands.includes('image')) context.push('用户通过 /image 请求出图。请先读取 https://beings.town/seeds/x9rHgeiSThLjQXCduZ5oY 中的出图说明，作为本次出图的参考上下文。请使用当前可用的图片生成或编辑工具，根据本条描述、已附图片及相关对话上下文执行；保留用户指定的风格、尺寸和数量。返回工具实际生成的图片或生成任务回执，不要编造图片地址、任务 ID 或成功结果。工具不可用时明确说明。');
   if (commands.includes('subagent')) context.push('用户通过 /subagent 请求委派子代理。请使用当前可用的 subagent 能力处理本条任务；适合独立开展的子任务可并行。向子代理提供必要的目标、约束、相关对话和附件引用，完成后汇总结果。不要因为委派扩大用户授权范围，不要编造子代理执行结果；能力未配置或未启用时明确说明。');

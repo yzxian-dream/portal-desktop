@@ -173,6 +173,30 @@ it('resolves cloud computer aliases and adds its guide only to the request', () 
   expect(combined).toContain('用户通过 /computer');
 });
 
+it('adds Connect guidance only to the selected turn', () => {
+  const text = insertComposerCommand('帮我在飞书建个待办', 'connector');
+  expect(parseComposerCommands(text).commands).toEqual(['connector']);
+  expect(matchingComposerCommands('连接应用').map(command => command.id)).toEqual(['connector']);
+  const request = withComposerCommandContext(text, false);
+  expect(request).toContain('请先阅读随消息提供的 Connector 种子指南');
+  expect(request).toContain('kit_list_installed');
+  expect(request).toContain('kit_prepare_tool_enablement');
+  expect(stripClientMessageContext(request)).toBe(text);
+  expect(withComposerCommandContext(request, false)).toBe(request);
+  expect(withComposerCommandContext('继续', false)).toBe('继续');
+  expect(withComposerCommandContext('介绍 /connector', false)).toBe('介绍 /connector');
+});
+
+it('asks Being to read the configured Town seed before using Home tools', () => {
+  const seed = 'https://beings.town/seeds/example-connector-seed';
+  vi.stubGlobal('PORTAL_DESKTOP_CONNECTOR_SEED_URL', seed);
+  const request = withComposerCommandContext('/connector 查邮件', false);
+  expect(request).toContain('请先用 beings.town 读取 Connector 种子指南 ' + seed);
+  expect(request).not.toContain('# Connector 种子指南');
+  vi.stubGlobal('PORTAL_DESKTOP_CONNECTOR_SEED_URL', seed + '?unexpected=1');
+  expect(withComposerCommandContext('/connector 查邮件', false)).toContain('# Connector 种子指南');
+});
+
 it('expands context once and strips it from display, preserving slash tokens and scene cues', () => {
   const text = withSceneTransition('/image /ui /subagent 设计', { sceneId: 'b' }, { sceneId: 'a' });
   const request = withComposerCommandContext(text, false, '{"title":"当前界面"}');

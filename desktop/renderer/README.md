@@ -66,6 +66,10 @@ renderer/
 根目录 `loom.html` 只包含挂载点和本地资源引用。`chat/main.tsx` 挂载 React，
 `scripts/build-chat.mjs` 编译聊天资源，桌面准备脚本将它们纳入安装包。
 
+聊天输入框的 **Connect** 对应本条消息的 `/connector` 指令。聊天构建默认附带
+[Connector 种子指南](../../docs/connector-seed.md)。发布指南到 Town 种子花园后，可在桌面聊天构建时设置
+`PORTAL_DESKTOP_CONNECTOR_SEED_URL` 为正式种子链接。Being 会先读取该链接，再使用当前 Home 的工具。
+
 `chat/services/runtime.ts` 保留 Loom 流式、重试、重放、watchdog 和历史对账协议，
 更新领域对象，不创建或修改界面节点。`chat/models/chat.ts` 中的 `ChatRuntime` 与
 `RuntimeOptions` 定义 UI 契约；`chat/services/scene-runtime.ts` 统一管理跨场景发送队列，

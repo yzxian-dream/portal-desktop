@@ -28,12 +28,13 @@ try {
   const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.goto(`http://127.0.0.1:${server.address().port}/loom.html?scene_id=commands`);
-  const input = page.getByRole('textbox', { name: 'message input' });
+  const input = page.getByRole('textbox', { name: '消息输入框' });
   const picker = page.getByRole('listbox', { name: '斜杠功能' });
   await input.fill('/');
   await picker.waitFor();
-  assert.equal(await picker.getByRole('option').count(), 6);
-  await input.press('ArrowDown');
+  assert.equal(await picker.getByRole('option').filter({ hasText: 'Connect' }).count(), 1);
+  await input.fill('/智能');
+  await picker.getByRole('option', { name: /智能 UI/ }).waitFor();
   assert.equal(await picker.getByRole('option', { selected: true }).locator('strong').textContent(), '智能 UI');
   await input.press('Enter');
   assert.equal(await input.locator('[data-command=ui]').textContent(), '智能 UI');
@@ -84,6 +85,19 @@ try {
   assert.equal(await picker.getByRole('option').count(), 1);
   await input.press('Tab');
   assert.equal(await input.locator('[data-command=computer]').textContent(), '使用云电脑');
+  await input.fill('帮我在飞书建个待办');
+  await page.getByRole('button', { name: '添加附件和工具' }).click();
+  await page.getByRole('menuitem', { name: 'Connect', exact: true }).click();
+  assert.equal(await input.locator('[data-command=connector]').textContent(), 'Connect');
+  assert.ok((await input.textContent()).endsWith('帮我在飞书建个待办'));
+  assert.equal(sends.length, 4, 'Selecting Connect must not send');
+  await input.press('Enter');
+  await page.waitForFunction(() => [...document.querySelectorAll('.message.user .content')].some(el => el.textContent === 'Connect 帮我在飞书建个待办'));
+  assert.ok(sends[4].message.startsWith('/connector 帮我在飞书建个待办'));
+  assert.ok(sends[4].message.includes('请先阅读随消息提供的 Connector 种子指南'));
+  assert.ok(sends[4].message.includes('kit_prepare_tool_enablement'));
+  assert.equal(sends.slice(0, 4).some(({ message }) => message.includes('Connector 种子指南')), false);
+
   // Labels remain part of the editable document and serialize as slash commands.
   await input.fill('/ui ');
   await input.locator('[data-command=ui]').waitFor();
@@ -126,14 +140,14 @@ try {
   await input.fill('/');
   await input.dispatchEvent('compositionstart');
   await input.press('Enter');
-  assert.equal(sends.length, 4);
+  assert.equal(sends.length, 5);
   await input.dispatchEvent('compositionend');
   await input.fill('');
   await page.reload();
-  await page.waitForFunction(() => document.querySelectorAll('.message.user .content').length === 4);
-  assert.deepEqual(await page.locator('.message.user .content').allTextContents(), ['智能 UI 交互预算', '出图 Subagent 一只猫', '生成文档 生成 Markdown 报告', '使用云电脑 生成表格']);
+  await page.waitForFunction(() => document.querySelectorAll('.message.user .content').length === 5);
+  assert.deepEqual(await page.locator('.message.user .content').allTextContents(), ['智能 UI 交互预算', '出图 Subagent 一只猫', '生成文档 生成 Markdown 报告', '使用云电脑 生成表格', 'Connect 帮我在飞书建个待办']);
   assert.equal((await page.locator('#messages').textContent()).includes('客户端斜杠功能上下文'), false);
-  assert.equal(await page.locator('.message.user .message-command-token').count(), 5);
+  assert.equal(await page.locator('.message.user .message-command-token').count(), 6);
   await page.locator('.message.user').first().getByRole('button', {name:'复制正文', exact:true}).press('Enter');
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '/ui 交互预算');
   for (const width of [1100, 375, 320]) {
@@ -200,7 +214,7 @@ try {
     }
     await picker.getByRole('option', { selected: true }).click();
     assert.equal((await input.evaluate(el => el.editor.getMarkdown())).trim(), '/image');
-    assert.equal(sends.length, 4, 'Selecting a visible option must not send');
+    assert.equal(sends.length, 5, 'Selecting a visible option must not send');
   } finally {
     await page.evaluate(() => {
       delete visualViewport.height; delete visualViewport.offsetTop;
