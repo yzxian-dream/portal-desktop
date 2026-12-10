@@ -18,6 +18,50 @@ describe('structured Connector tool events', () => {
   const act = (body: string) => newToolActivity([], { call_id: 'act-1', name: 'act', input: { body } }, 'row-act', 1)!;
   const summary = (steps: number, place = CHAT_HOME_PLACE) => `[${place}] [act ✓ ${steps}step completed] 截短的展示摘要`;
 
+  it('reads Heart structured steps, keeps parallel call IDs separate, and ignores the clipped summary for cards', () => {
+    const entry = (id: string, body: string) =>
+      newToolActivity([], { id, name: 'act', input: { body } }, 'row-' + id, 1)!;
+    const enable = entry('enable', 'kit_list_installed tool="feishu.create_document"\nkit_prepare_tool_enablement export="create_task"');
+    const connect = entry('connect', 'kit_market_search query="notion" source="home"');
+    const releaseId = 'fbff54f8-3dee-401f-a02c-5e1990f6946b';
+    const connection = { kind: 'connect', reference: CHAT_HOME_PLACE + '/' + releaseId };
+    const clipped = (`[${CHAT_HOME_PLACE}] [act ✓ 1step completed] ` +
+      JSON.stringify({ _connector_action_v1: connection })).slice(0, 120);
+
+    completeToolActivity([enable, connect], {
+      id: 'connect', name: 'act', is_error: false, summary: clipped,
+      structured: [{ step: 1, _connector_action_v1: connection }],
+    });
+    expect(connect).toMatchObject({
+      done: true, resultDetail: clipped, connectorActions: [{ kind: 'connect', releaseId }],
+    });
+    expect(enable.done).toBeUndefined();
+
+    const document = enablementAction(1, 1);
+    const task = enablementAction(2, 2);
+    completeToolActivity([enable, connect], {
+      id: 'enable', name: 'act', is_error: false, summary: '展示摘要',
+      structured: [
+        { step: 1, _connector_action_v1: document },
+        { step: 2, _connector_action_v1: task },
+      ],
+    });
+    expect(enable.connectorActions).toMatchObject([{ reference: document.reference }, { reference: task.reference }]);
+  });
+
+  it('rejects a structured confirmation from a different Home or a failed call', () => {
+    const otherHome = CHAT_HOME_PLACE === 'being-home' ? 'being-home-dev' : 'being-home';
+    const structured = [{ step: 1, _connector_action_v1: enablementAction(1, 1) }];
+    for (const event of [
+      { summary: summary(1, otherHome) },
+      { summary: summary(1), is_error: true },
+    ]) {
+      const entry = act('kit_list_installed tool="feishu.create_document"');
+      completeToolActivity([entry], { call_id: 'act-1', structured, ...event });
+      expect(entry.connectorActions ?? []).toEqual([]);
+    }
+  });
+
   it('renders a single exact installation lookup from the unified field', () => {
     const entry = act('kit_list_installed tool="feishu.create_calendar_event"');
     const action = enablementAction(1, 1);

@@ -101,8 +101,11 @@ export function completeToolActivity(entries: ActivityEntry[], data: Payload): A
     receiptSummary;
   const metadata = { ...result, ...data };
   const structured = object(data.structuredContent || result.structuredContent);
+  const rawReceipts = data.structured ?? result.structured;
+  const receipts = Array.isArray(rawReceipts) ? rawReceipts as unknown[] : undefined;
   const name = entry.name?.split('.').at(-1);
-  const actInput = name === 'act' ? jsonObject(entry.inputDetail || '').body : undefined;
+  const input = jsonObject(entry.inputDetail || '');
+  const actInput = name === 'act' ? input.body : undefined;
   const actCommand = typeof actInput === 'string' ? actInput.trim() : '';
   const statusCommand = actCommand.match(/^connector_workspace_import_status\s+import_id="([a-zA-Z0-9_-]+)"$/);
   const statusCall = name === 'connector_workspace_import_status' || statusCommand !== null;
@@ -149,21 +152,26 @@ export function completeToolActivity(entries: ActivityEntry[], data: Payload): A
     });
     // Some Streams carry readable content and the compact Home receipt separately.
     const structuredHome = structured.place === CHAT_HOME_PLACE;
-    const foreignPlace = [place, structured.place].some(origin =>
+    const summaryPlace = /^\[(being-home(?:-dev)?)\]/.exec(receiptSummary)?.[1];
+    const foreignPlace = [place, summaryPlace, input.place, structured.place].some(origin =>
       typeof origin === 'string' && origin !== CHAT_HOME_PLACE);
-    const boundResult = name !== 'act' || structuredHome || sources.length > 0;
+    const boundResult = receipts !== undefined || name !== 'act' || structuredHome || sources.length > 0;
     if (!foreignPlace && boundResult) {
       const successfulAct = [detail, receiptSummary].some(text =>
         connectorActSuccess.exec(text)?.[1] === CHAT_HOME_PLACE);
-      entry.connectorActions = connectorToolResult(connectorNames, [structured, ...sources.map(jsonObject), result, data],
-        sources, entry.error || (name === 'act' && !structuredHome && !successfulAct));
-      if (!entry.error && !errorCode && CHAT_HOME_PLACE === 'being-home-dev') {
+      if (receipts) {
+        entry.connectorActions = connectorToolResult(connectorNames, receipts, [], entry.error);
+      } else {
+        entry.connectorActions = connectorToolResult(connectorNames, [structured, ...sources.map(jsonObject), result, data],
+          sources, entry.error || (name === 'act' && !structuredHome && !successfulAct));
+      }
+      if (!receipts && !entry.error && !errorCode && CHAT_HOME_PLACE === 'being-home-dev') {
         if (name === 'act' && successfulAct) {
           const lookups = devToolLookups(actCommand);
           const receipts = entry.connectorActions.filter(action => action.kind === 'connector_tool_enablement_ref');
           if (receipts.length < lookups.length) entry.connectorActions.push(...lookups);
         } else if (name === 'kit_search_tools' && !entry.connectorActions.length) {
-          const lookup = directFeishuSearchLookup(jsonObject(entry.inputDetail || ''), [detail, receiptSummary], entry.ts);
+          const lookup = directFeishuSearchLookup(input, [detail, receiptSummary], entry.ts);
           if (lookup) entry.connectorActions.push(lookup);
         }
       }
